@@ -28,7 +28,14 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -36,7 +43,8 @@ import java.util.concurrent.Executors;
 
 /**
  * Lightweight on-demand Trip Dashboard optimized for landscape car tablet use.
- * Persists analyzed trips across restarts and prompts for current mileage on each Analyze run.
+ * Features: persisted analyses, mileage prompt, date filters, speed-colored route,
+ * driving breakdown, trip rename/delete, CSV summary export, and Maps integration.
  */
 public class MainActivity extends Activity {
 
@@ -49,12 +57,19 @@ public class MainActivity extends Activity {
     private static final double DEFAULT_MILEAGE_KMPL = 22.0;
     private static final double DEFAULT_DIESEL_INR = 95.20;
 
+    private enum DateFilter {
+        ALL("All"), TODAY("Today"), WEEK("7d"), MONTH("30d");
+        final String label;
+        DateFilter(String label) { this.label = label; }
+    }
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private SharedPreferences prefs;
     private Button analyzeBtn;
     private Button fetchPriceBtn;
+    private Button exportBtn;
     private EditText mileageInput;
     private EditText dieselPriceInput;
     private TextView statusText;
@@ -63,9 +78,11 @@ public class MainActivity extends Activity {
     private TextView detailTitleText;
     private TextView detailMetricsText;
     private RoutePreviewView routePreviewView;
+    private final Map<DateFilter, Button> filterButtons = new HashMap<>();
 
     private TripParser.DashboardSummary lastSummary;
     private TripParser.TripStats selectedTrip;
+    private DateFilter activeFilter = DateFilter.ALL;
     private boolean suppressWatcher = false;
 
     @Override
@@ -157,7 +174,7 @@ public class MainActivity extends Activity {
 
         root.addView(topBar);
 
-        // Fuel Bar: Car Mileage (km/L) + Delhi Diesel (₹/L) + Fetch Price button
+        // Fuel & Actions Bar: Mileage + Diesel + Fetch + Export CSV + Date Filters
         LinearLayout fuelBar = new LinearLayout(this);
         fuelBar.setOrientation(LinearLayout.HORIZONTAL);
         fuelBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -168,35 +185,42 @@ public class MainActivity extends Activity {
         fbLp.topMargin = dp(8);
         fuelBar.setLayoutParams(fbLp);
 
-        fuelBar.addView(makeLabel("Current Mileage (km/L):"));
+        fuelBar.addView(makeLabel("Mileage:"));
         mileageInput = makeNumericInput(String.format(Locale.US, "%.1f", getMileageKmpl()));
         fuelBar.addView(mileageInput);
 
-        fuelBar.addView(makeLabel("    Delhi Diesel (₹/L):"));
+        fuelBar.addView(makeLabel("   Diesel ₹:"));
         dieselPriceInput = makeNumericInput(String.format(Locale.US, "%.2f", getDieselPriceInr()));
         fuelBar.addView(dieselPriceInput);
 
-        fetchPriceBtn = new Button(this);
-        fetchPriceBtn.setText("Fetch Delhi Price");
-        fetchPriceBtn.setAllCaps(false);
-        fetchPriceBtn.setTextColor(Color.WHITE);
-        fetchPriceBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        fetchPriceBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
-        fetchPriceBtn.setBackground(makeRoundedBg("#2C333F", 8));
-        LinearLayout.LayoutParams fpLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fpLp.leftMargin = dp(12);
-        fetchPriceBtn.setLayoutParams(fpLp);
+        fetchPriceBtn = makeSmallButton("Fetch Price", "#2C333F", Color.WHITE);
         fetchPriceBtn.setOnClickListener(v -> fetchDelhiDieselPrice());
         fuelBar.addView(fetchPriceBtn);
 
-        String cachedUpdated = prefs.getString(KEY_PRICE_UPDATED, "Default/Cached");
+        exportBtn = makeSmallButton("Export CSV", "#2C333F", Color.WHITE);
+        exportBtn.setOnClickListener(v -> exportSummaryCsv());
+        fuelBar.addView(exportBtn);
+
+        String cachedUpdated = prefs.getString(KEY_PRICE_UPDATED, "Cached");
         TextView cacheInfo = new TextView(this);
-        cacheInfo.setText("  (" + cachedUpdated + ")");
+        cacheInfo.setText("  " + cachedUpdated);
         cacheInfo.setTextColor(Color.parseColor("#8A93A2"));
-        cacheInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        cacheInfo.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         cacheInfo.setTag("cacheInfo");
+        cacheInfo.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         fuelBar.addView(cacheInfo);
+
+        for (DateFilter df : DateFilter.values()) {
+            Button b = makeSmallButton(df.label, df == activeFilter ? "#00E5FF" : "#262B34",
+                    df == activeFilter ? Color.parseColor("#0B0D10") : Color.parseColor("#E6EAF0"));
+            b.setOnClickListener(v -> {
+                activeFilter = df;
+                updateFilterButtonStyles();
+                refreshCostDisplay();
+            });
+            filterButtons.put(df, b);
+            fuelBar.addView(b);
+        }
 
         TextWatcher fuelWatcher = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -262,8 +286,7 @@ public class MainActivity extends Activity {
             midLp.rightMargin = dp(8);
             metricsCard.setLayoutParams(midLp);
 
-            detailTitleText = makeSectionHeader("TRIP METRICS");
-            metricsCard.addView(detailTitleText);
+            metricsCard.addView(makeMetricsHeaderRow());
 
             ScrollView detailScroll = new ScrollView(this);
             LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(
@@ -274,8 +297,8 @@ public class MainActivity extends Activity {
             detailMetricsText = new TextView(this);
             detailMetricsText.setText("Tap \"Analyze Trips\" to load your recorded .csv trips.");
             detailMetricsText.setTextColor(Color.parseColor("#E6EAF0"));
-            detailMetricsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-            detailMetricsText.setLineSpacing(dp(4), 1.0f);
+            detailMetricsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            detailMetricsText.setLineSpacing(dp(3), 1.0f);
             detailScroll.addView(detailMetricsText);
             metricsCard.addView(detailScroll);
             body.addView(metricsCard);
@@ -294,9 +317,9 @@ public class MainActivity extends Activity {
             routeHdrRow.addView(routeHdr);
 
             TextView legend = new TextView(this);
-            legend.setText("● Start   ● End   (Tap route to open in Maps)");
+            legend.setText("● <5  ● <40  ● <80  ● 80+ km/h (Tap → Maps)");
             legend.setTextColor(Color.parseColor("#8A93A2"));
-            legend.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            legend.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
             routeHdrRow.addView(legend);
             routeCard.addView(routeHdrRow);
 
@@ -313,12 +336,11 @@ public class MainActivity extends Activity {
             detailCard.setLayoutParams(new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.MATCH_PARENT, 1.25f));
 
-            detailTitleText = makeSectionHeader("TRIP DETAILS");
-            detailCard.addView(detailTitleText);
+            detailCard.addView(makeMetricsHeaderRow());
 
             routePreviewView = new RoutePreviewView(this);
             LinearLayout.LayoutParams rpLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(140));
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(130));
             rpLp.topMargin = dp(6);
             routePreviewView.setLayoutParams(rpLp);
             routePreviewView.setOnClickListener(v -> openSelectedTripInGoogleMaps());
@@ -333,8 +355,8 @@ public class MainActivity extends Activity {
             detailMetricsText = new TextView(this);
             detailMetricsText.setText("Tap \"Analyze Trips\" to load your recorded .csv trips.");
             detailMetricsText.setTextColor(Color.parseColor("#E6EAF0"));
-            detailMetricsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            detailMetricsText.setLineSpacing(dp(4), 1.0f);
+            detailMetricsText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            detailMetricsText.setLineSpacing(dp(3), 1.0f);
             detailScroll.addView(detailMetricsText);
             detailCard.addView(detailScroll);
             body.addView(detailCard);
@@ -344,12 +366,71 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
+    private LinearLayout makeMetricsHeaderRow() {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        detailTitleText = makeSectionHeader("TRIP METRICS");
+        detailTitleText.setSingleLine(true);
+        detailTitleText.setEllipsize(TextUtils.TruncateAt.END);
+        detailTitleText.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(detailTitleText);
+
+        Button renameBtn = makeSmallButton("Rename", "#262B34", Color.parseColor("#E6EAF0"));
+        renameBtn.setOnClickListener(v -> promptRenameSelectedTrip());
+        row.addView(renameBtn);
+
+        Button deleteBtn = makeSmallButton("Delete", "#3B2024", Color.parseColor("#FF8A80"));
+        deleteBtn.setOnClickListener(v -> confirmDeleteSelectedTrip());
+        row.addView(deleteBtn);
+        return row;
+    }
+
+    private void updateFilterButtonStyles() {
+        for (Map.Entry<DateFilter, Button> entry : filterButtons.entrySet()) {
+            boolean selected = entry.getKey() == activeFilter;
+            entry.getValue().setBackground(makeRoundedBg(selected ? "#00E5FF" : "#262B34", 6));
+            entry.getValue().setTextColor(selected ? Color.parseColor("#0B0D10") : Color.parseColor("#E6EAF0"));
+        }
+    }
+
+    private List<TripParser.TripStats> getFilteredTrips() {
+        List<TripParser.TripStats> out = new ArrayList<>();
+        if (lastSummary == null) return out;
+        long cutoffMs = 0L;
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate today = LocalDate.now(zone);
+        if (activeFilter == DateFilter.TODAY) {
+            cutoffMs = today.atStartOfDay(zone).toInstant().toEpochMilli();
+        } else if (activeFilter == DateFilter.WEEK) {
+            cutoffMs = today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli();
+        } else if (activeFilter == DateFilter.MONTH) {
+            cutoffMs = today.minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli();
+        }
+        for (TripParser.TripStats t : lastSummary.trips) {
+            if (cutoffMs == 0L || t.startEpochMs >= cutoffMs) {
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
     private void onAnalyzeClicked() {
-        if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
+        if (!hasStoragePermissions()) {
+            requestPermissions(new String[]{
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQ_STORAGE);
             return;
         }
         promptMileageAndAnalyze();
+    }
+
+    private boolean hasStoragePermissions() {
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
     @Override
@@ -400,6 +481,99 @@ public class MainActivity extends Activity {
         input.selectAll();
     }
 
+    private void promptRenameSelectedTrip() {
+        if (selectedTrip == null) return;
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setText(selectedTrip.customName != null ? selectedTrip.customName : "");
+        input.setHint("e.g. Home to Office");
+        input.setSelectAllOnFocus(true);
+        container.addView(input);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Rename Trip")
+                .setView(container)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (d, w) -> {
+                    selectedTrip.customName = input.getText().toString().trim();
+                    TripCache.save(this, lastSummary);
+                    refreshCostDisplay();
+                })
+                .create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        dialog.show();
+    }
+
+    private void confirmDeleteSelectedTrip() {
+        if (selectedTrip == null || lastSummary == null) return;
+        TripParser.TripStats target = selectedTrip;
+        new AlertDialog.Builder(this)
+                .setTitle("Delete Trip?")
+                .setMessage("Remove \"" + target.displayTitle() + "\" from dashboard and delete its CSV file?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (d, w) -> {
+                    if (target.filePath != null && !target.filePath.isEmpty()) {
+                        File f = new File(target.filePath);
+                        if (f.exists()) f.delete();
+                    }
+                    lastSummary.trips.remove(target);
+                    TripParser.recomputeSummaryTotals(lastSummary);
+                    selectedTrip = lastSummary.trips.isEmpty() ? null : lastSummary.trips.get(0);
+                    TripCache.save(this, lastSummary);
+                    refreshCostDisplay();
+                    statusText.setText("Deleted trip " + target.fileName);
+                })
+                .show();
+    }
+
+    private void exportSummaryCsv() {
+        List<TripParser.TripStats> trips = getFilteredTrips();
+        if (trips.isEmpty()) {
+            statusText.setText("No trips to export.");
+            return;
+        }
+        if (!hasStoragePermissions()) {
+            requestPermissions(new String[]{
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQ_STORAGE);
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                File dir = new File(Environment.getExternalStorageDirectory(), SHARED_FOLDER_NAME);
+                if (!dir.exists()) dir.mkdirs();
+                File out = new File(dir, "trip_summary.csv");
+                StringBuilder csv = new StringBuilder();
+                csv.append("file_name,custom_name,start_time,end_time,distance_km,duration_sec,moving_sec,stopped_sec,max_speed_kmh,avg_moving_kmh,avg_overall_kmh,stops,mileage_kmpl,diesel_price_inr,est_fuel_l,est_cost_inr\n");
+                for (TripParser.TripStats t : trips) {
+                    double m = t.mileageKmpl > 0 ? t.mileageKmpl : getMileageKmpl();
+                    double p = t.dieselPriceInr > 0 ? t.dieselPriceInr : getDieselPriceInr();
+                    double fuel = t.distanceKm / m;
+                    double cost = fuel * p;
+                    String label = t.customName != null ? t.customName.replace(",", " ") : "";
+                    csv.append(String.format(Locale.US,
+                            "%s,%s,%s,%s,%.3f,%d,%d,%d,%.1f,%.1f,%.1f,%d,%.1f,%.2f,%.3f,%.2f\n",
+                            t.fileName, label, TripParser.formatIso(t.startEpochMs), TripParser.formatIso(t.endEpochMs),
+                            t.distanceKm, t.durationMs / 1000L, t.movingTimeMs / 1000L, t.stoppedTimeMs / 1000L,
+                            t.maxSpeedKmh, t.avgMovingSpeedKmh, t.avgSpeedKmh, t.stopCount, m, p, fuel, cost));
+                }
+                try (FileOutputStream fos = new FileOutputStream(out, false)) {
+                    fos.write(csv.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                mainHandler.post(() -> statusText.setText("Exported " + trips.size() + " trip(s) → /sdcard/GPSLogger/trip_summary.csv"));
+            } catch (Exception e) {
+                mainHandler.post(() -> statusText.setText("Export failed: " + e.getMessage()));
+            }
+        });
+    }
+
     private void fetchDelhiDieselPrice() {
         fetchPriceBtn.setEnabled(false);
         fetchPriceBtn.setText("Fetching...");
@@ -407,7 +581,7 @@ public class MainActivity extends Activity {
             double price = FuelPriceFetcher.fetchDelhiDieselPrice();
             mainHandler.post(() -> {
                 fetchPriceBtn.setEnabled(true);
-                fetchPriceBtn.setText("Fetch Delhi Price");
+                fetchPriceBtn.setText("Fetch Price");
                 if (price > 0) {
                     suppressWatcher = true;
                     dieselPriceInput.setText(String.format(Locale.US, "%.2f", price));
@@ -429,7 +603,7 @@ public class MainActivity extends Activity {
     private void updateCacheLabel(String text) {
         TextView cacheInfo = getWindow().getDecorView().findViewWithTag("cacheInfo");
         if (cacheInfo != null) {
-            cacheInfo.setText("  (" + text + ")");
+            cacheInfo.setText("  " + text);
         }
     }
 
@@ -498,7 +672,7 @@ public class MainActivity extends Activity {
             tripListContainer.removeAllViews();
             statusText.setText(String.format(Locale.US, "No trip CSVs found (%d ms)", elapsedMs));
             summaryValueText.setText("Trips: 0  •  Folder: " + summary.sourceFolder);
-            routePreviewView.setRoute(null);
+            routePreviewView.setRoute(null, null);
             detailTitleText.setText("TRIP METRICS");
             detailMetricsText.setText("No .csv trip files with >= 2 GPS points found yet.\n\nTrips are logged automatically outdoors when driving.");
             return;
@@ -512,32 +686,50 @@ public class MainActivity extends Activity {
     }
 
     private void refreshCostDisplay() {
-        if (lastSummary == null || lastSummary.trips.isEmpty()) {
+        List<TripParser.TripStats> filtered = getFilteredTrips();
+        if (filtered.isEmpty()) {
+            selectedTrip = null;
+            tripListContainer.removeAllViews();
+            summaryValueText.setText("Trips (" + activeFilter.label + "): 0");
+            routePreviewView.setRoute(null, null);
+            detailTitleText.setText("TRIP METRICS");
+            detailMetricsText.setText("No trips in \"" + activeFilter.label + "\" range.");
             return;
         }
-        double totalFuelL = 0.0;
-        double totalCostInr = 0.0;
-        for (TripParser.TripStats trip : lastSummary.trips) {
+
+        if (selectedTrip == null || !filtered.contains(selectedTrip)) {
+            selectedTrip = filtered.get(0);
+        }
+
+        double totalDist = 0, totalFuelL = 0, totalCostInr = 0, peakSpeed = 0;
+        long totalDur = 0, totalMov = 0;
+        for (TripParser.TripStats trip : filtered) {
             double m = trip.mileageKmpl > 0 ? trip.mileageKmpl : getMileageKmpl();
             double p = trip.dieselPriceInr > 0 ? trip.dieselPriceInr : getDieselPriceInr();
             double f = trip.distanceKm / m;
+            totalDist += trip.distanceKm;
+            totalDur += trip.durationMs;
+            totalMov += trip.movingTimeMs;
+            if (trip.maxSpeedKmh > peakSpeed) peakSpeed = trip.maxSpeedKmh;
             totalFuelL += f;
             totalCostInr += f * p;
         }
+        double overallAvg = totalDur > 0 ? totalDist / (totalDur / 3600000.0) : 0.0;
 
         summaryValueText.setText(String.format(Locale.US,
-                "Trips: %d  •  Total: %.2f km  •  Drive: %s (Moving: %s)\nAvg: %.1f km/h  •  Peak: %.1f km/h  •  Diesel: %.2f L (₹%.0f)",
-                lastSummary.trips.size(),
-                lastSummary.totalDistanceKm,
-                TripParser.formatDuration(lastSummary.totalDurationMs),
-                TripParser.formatDuration(lastSummary.totalMovingTimeMs),
-                lastSummary.overallAvgSpeedKmh,
-                lastSummary.peakSpeedKmh,
+                "Trips (%s): %d  •  Total: %.2f km  •  Drive: %s (Moving: %s)\nAvg: %.1f km/h  •  Peak: %.1f km/h  •  Diesel: %.2f L (₹%.0f)",
+                activeFilter.label,
+                filtered.size(),
+                totalDist,
+                TripParser.formatDuration(totalDur),
+                TripParser.formatDuration(totalMov),
+                overallAvg,
+                peakSpeed,
                 totalFuelL,
                 totalCostInr));
 
         tripListContainer.removeAllViews();
-        for (TripParser.TripStats trip : lastSummary.trips) {
+        for (TripParser.TripStats trip : filtered) {
             double m = trip.mileageKmpl > 0 ? trip.mileageKmpl : getMileageKmpl();
             double p = trip.dieselPriceInr > 0 ? trip.dieselPriceInr : getDieselPriceInr();
             double tripCost = (trip.distanceKm / m) * p;
@@ -553,7 +745,7 @@ public class MainActivity extends Activity {
 
             TextView t1 = new TextView(this);
             t1.setText(String.format(Locale.US, "%s  —  %.2f km  (₹%.0f)",
-                    TripParser.formatTime(trip.startEpochMs), trip.distanceKm, tripCost));
+                    trip.displayTitle(), trip.distanceKm, tripCost));
             t1.setTextColor(Color.WHITE);
             t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             t1.setTypeface(Typeface.DEFAULT_BOLD);
@@ -575,9 +767,7 @@ public class MainActivity extends Activity {
             tripListContainer.addView(row);
         }
 
-        if (selectedTrip != null) {
-            showTripDetail(selectedTrip);
-        }
+        showTripDetail(selectedTrip);
     }
 
     private void showTripDetail(TripParser.TripStats trip) {
@@ -586,10 +776,17 @@ public class MainActivity extends Activity {
         double fuelL = trip.distanceKm / m;
         double costInr = fuelL * p;
 
-        detailTitleText.setText("TRIP: " + trip.fileName);
-        routePreviewView.setRoute(trip.routeLatLon);
+        detailTitleText.setText(trip.displayTitle());
+        routePreviewView.setRoute(trip.routeLatLon, trip.routeSpeedsKmh);
+
+        long totalBuckets = Math.max(1L, trip.stoppedTimeMs + trip.cityTimeMs + trip.cruisingTimeMs + trip.fastTimeMs);
+        int pctStop = (int) Math.round(trip.stoppedTimeMs * 100.0 / totalBuckets);
+        int pctCity = (int) Math.round(trip.cityTimeMs * 100.0 / totalBuckets);
+        int pctCruise = (int) Math.round(trip.cruisingTimeMs * 100.0 / totalBuckets);
+        int pctFast = (int) Math.round(trip.fastTimeMs * 100.0 / totalBuckets);
 
         StringBuilder sb = new StringBuilder();
+        sb.append(String.format(Locale.US, "File:  %s\n", trip.fileName));
         sb.append(String.format(Locale.US, "Start: %s  (%.5f, %.5f)\n",
                 TripParser.formatTime(trip.startEpochMs), trip.startLat, trip.startLon));
         sb.append(String.format(Locale.US, "End:   %s  (%.5f, %.5f)\n\n",
@@ -597,12 +794,14 @@ public class MainActivity extends Activity {
         sb.append(String.format(Locale.US, "Distance:           %.2f km\n", trip.distanceKm));
         sb.append(String.format(Locale.US, "Est. Diesel Used:   %.2f L  (at %.1f km/L)\n", fuelL, m));
         sb.append(String.format(Locale.US, "Est. Diesel Cost:   ₹%.2f  (at ₹%.2f/L)\n", costInr, p));
-        sb.append(String.format(Locale.US, "Total Duration:     %s\n", TripParser.formatDuration(trip.durationMs)));
-        sb.append(String.format(Locale.US, "Moving Time:        %s\n", TripParser.formatDuration(trip.movingTimeMs)));
-        sb.append(String.format(Locale.US, "Stopped / Idle:     %s\n", TripParser.formatDuration(trip.stoppedTimeMs)));
-        sb.append(String.format(Locale.US, "Max Speed:          %.1f km/h\n", trip.maxSpeedKmh));
-        sb.append(String.format(Locale.US, "Avg Moving Speed:   %.1f km/h\n", trip.avgMovingSpeedKmh));
-        sb.append(String.format(Locale.US, "Avg Overall Speed:  %.1f km/h\n", trip.avgSpeedKmh));
+        sb.append(String.format(Locale.US, "Duration:           %s  (Moving: %s, Idle: %s)\n",
+                TripParser.formatDuration(trip.durationMs),
+                TripParser.formatDuration(trip.movingTimeMs),
+                TripParser.formatDuration(trip.stoppedTimeMs)));
+        sb.append(String.format(Locale.US, "Speeds (Max/Mov/Avg): %.1f / %.1f / %.1f km/h\n",
+                trip.maxSpeedKmh, trip.avgMovingSpeedKmh, trip.avgSpeedKmh));
+        sb.append(String.format(Locale.US, "Drive Breakdown:    Idle %d%% • City %d%% • Cruise %d%% • 80+ %d%%\n",
+                pctStop, pctCity, pctCruise, pctFast));
         sb.append(String.format(Locale.US, "Stops (>=15s):      %d  (Longest: %s)\n",
                 trip.stopCount, TripParser.formatDuration(trip.longestStopMs)));
         if (trip.hasAltitude) {
@@ -613,6 +812,78 @@ public class MainActivity extends Activity {
                 trip.pointCount, trip.avgAccuracyM, trip.avgSatellites));
 
         detailMetricsText.setText(sb.toString());
+    }
+
+    private TextView makeLabel(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(Color.parseColor("#A5AEBD"));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        return tv;
+    }
+
+    private Button makeSmallButton(String text, String bgHex, int textColor) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextColor(textColor);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        b.setPadding(dp(10), dp(4), dp(10), dp(4));
+        b.setMinimumHeight(0);
+        b.setMinHeight(0);
+        b.setMinimumWidth(0);
+        b.setMinWidth(0);
+        b.setBackground(makeRoundedBg(bgHex, 6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(6);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private EditText makeNumericInput(String initial) {
+        EditText et = new EditText(this);
+        et.setText(initial);
+        et.setTextColor(Color.WHITE);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setSingleLine(true);
+        et.setGravity(Gravity.CENTER);
+        et.setSelectAllOnFocus(true);
+        et.setPadding(dp(8), dp(4), dp(8), dp(4));
+        et.setBackground(makeRoundedBg("#262B34", 6));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(6);
+        et.setLayoutParams(lp);
+        return et;
+    }
+
+    private TextView makeSectionHeader(String label) {
+        TextView hdr = new TextView(this);
+        hdr.setText(label);
+        hdr.setTextColor(Color.parseColor("#00E5FF"));
+        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        return hdr;
+    }
+
+    private LinearLayout makeCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        card.setBackground(makeRoundedBg("#1B1F26", 10));
+        return card;
+    }
+
+    private GradientDrawable makeRoundedBg(String hexColor, int radiusDp) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(Color.parseColor(hexColor));
+        d.setCornerRadius(dp(radiusDp));
+        return d;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     private void openSelectedTripInGoogleMaps() {
@@ -656,58 +927,5 @@ public class MainActivity extends Activity {
                 statusText.setText("Unable to open Google Maps.");
             }
         }
-    }
-
-    private TextView makeLabel(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(Color.parseColor("#A5AEBD"));
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        return tv;
-    }
-
-    private EditText makeNumericInput(String initial) {
-        EditText et = new EditText(this);
-        et.setText(initial);
-        et.setTextColor(Color.WHITE);
-        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        et.setSingleLine(true);
-        et.setGravity(Gravity.CENTER);
-        et.setSelectAllOnFocus(true);
-        et.setPadding(dp(10), dp(4), dp(10), dp(4));
-        et.setBackground(makeRoundedBg("#262B34", 6));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(72), ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = dp(8);
-        et.setLayoutParams(lp);
-        return et;
-    }
-
-    private TextView makeSectionHeader(String label) {
-        TextView hdr = new TextView(this);
-        hdr.setText(label);
-        hdr.setTextColor(Color.parseColor("#00E5FF"));
-        hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        hdr.setTypeface(Typeface.DEFAULT_BOLD);
-        return hdr;
-    }
-
-    private LinearLayout makeCard() {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(10), dp(12), dp(10));
-        card.setBackground(makeRoundedBg("#1B1F26", 10));
-        return card;
-    }
-
-    private GradientDrawable makeRoundedBg(String hexColor, int radiusDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(Color.parseColor(hexColor));
-        d.setCornerRadius(dp(radiusDp));
-        return d;
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 }

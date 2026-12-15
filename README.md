@@ -1,6 +1,6 @@
 # 🚗 Trip Dashboard
 
-An **ultra-lightweight (~32 KB)**, landscape-first Android trip analytics dashboard built for **car dashboard tablets**. It turns raw [GPSLogger](https://github.com/mendhak/gpslogger) `.csv` logs into instant trip insights, diesel cost estimates, and Google Maps routes—with **zero background services** and **zero idle RAM usage**.
+An **ultra-lightweight (~36 KB)**, landscape-first Android trip analytics dashboard built for **car dashboard tablets**. It turns raw [GPSLogger](https://github.com/mendhak/gpslogger) `.csv` logs into instant trip insights, diesel cost estimates, speed-colored route maps, and Google Maps routes—with **zero background services** and **zero idle RAM usage**.
 
 ---
 
@@ -10,12 +10,15 @@ Car tablets often run heavy navigation + media apps side-by-side on limited RAM.
 
 - **⚡ Zero Background Drain:** Runs no background services or location listeners. Everything happens only when you tap **Analyze Trips**.
 - **💾 Persists Across Restarts:** Saves analyzed trips locally (`trip_cache.json`) so your trip history is still there after a tablet reboot. Re-analyzing only parses new or updated `.csv` files.
+- **📅 Date-Range Filters:** Filter totals and trip lists by **All**, **Today**, **7d**, or **30d**.
 - **⛽ Smart Mileage & Live Delhi Diesel Cost:**
   - Prompts for your current car mileage (`km/L`) whenever you tap **Analyze Trips**—pre-filled and auto-selected so you can tap **OK** to keep it or type immediately to replace it.
   - Fetches live New Delhi diesel prices on demand (with offline caching and manual editing).
   - Keeps historical mileage & fuel prices on older trips while applying new values to new trips.
-- **🗺️ Interactive Route Preview:** Draws a fast 2D `Canvas` preview of each drive (`● Start` → `● End`). Tap the route anytime to open the exact driven path (with waypoints) in **Google Maps**.
+- **🎨 Speed-Colored Route Preview & Maps Launch:** Draws a fast 2D `Canvas` preview color-coded by speed (`<5`, `<40`, `<80`, `80+ km/h`). Tap the route anytime to open the exact driven path (with waypoints) in **Google Maps**.
+- **🚦 Driving Breakdown, Rename, Delete & CSV Export:** Shows `%` Idle vs City vs Cruising vs Highway time, lets you rename or delete trips, and exports `trip_summary.csv` in one tap.
 - **🖥️ Built for Landscape Dashboards:** Locked to `sensorLandscape` with a glanceable 3-column layout (plus automatic fallback for narrow split-screen).
+- **🤖 Included MacroDroid Automations (`macros/`):** Ready-to-import `.macro` files for auto-starting/stopping GPSLogger, boot split-screen, and YouTube auto-skip.
 
 ---
 

@@ -35,6 +35,8 @@ public final class TripCache {
             for (TripParser.TripStats t : summary.trips) {
                 JSONObject o = new JSONObject();
                 o.put("fileName", t.fileName);
+                o.put("filePath", t.filePath != null ? t.filePath : "");
+                o.put("customName", t.customName != null ? t.customName : "");
                 o.put("fileLength", t.fileLength);
                 o.put("fileLastModified", t.fileLastModified);
                 o.put("pointCount", t.pointCount);
@@ -44,6 +46,9 @@ public final class TripCache {
                 o.put("durationMs", t.durationMs);
                 o.put("movingTimeMs", t.movingTimeMs);
                 o.put("stoppedTimeMs", t.stoppedTimeMs);
+                o.put("cityTimeMs", t.cityTimeMs);
+                o.put("cruisingTimeMs", t.cruisingTimeMs);
+                o.put("fastTimeMs", t.fastTimeMs);
                 o.put("maxSpeedKmh", t.maxSpeedKmh);
                 o.put("avgSpeedKmh", t.avgSpeedKmh);
                 o.put("avgMovingSpeedKmh", t.avgMovingSpeedKmh);
@@ -69,6 +74,14 @@ public final class TripCache {
                     }
                 }
                 o.put("routeLatLon", pts);
+
+                JSONArray spds = new JSONArray();
+                if (t.routeSpeedsKmh != null) {
+                    for (float v : t.routeSpeedsKmh) {
+                        spds.put((double) v);
+                    }
+                }
+                o.put("routeSpeedsKmh", spds);
                 arr.put(o);
             }
             root.put("trips", arr);
@@ -108,6 +121,8 @@ public final class TripCache {
                     JSONObject o = arr.getJSONObject(i);
                     TripParser.TripStats t = new TripParser.TripStats();
                     t.fileName = o.optString("fileName", "");
+                    t.filePath = o.optString("filePath", "");
+                    t.customName = o.optString("customName", "");
                     t.fileLength = o.optLong("fileLength", 0L);
                     t.fileLastModified = o.optLong("fileLastModified", 0L);
                     t.pointCount = o.optInt("pointCount", 0);
@@ -117,6 +132,9 @@ public final class TripCache {
                     t.durationMs = o.optLong("durationMs", 0L);
                     t.movingTimeMs = o.optLong("movingTimeMs", 0L);
                     t.stoppedTimeMs = o.optLong("stoppedTimeMs", 0L);
+                    t.cityTimeMs = o.optLong("cityTimeMs", 0L);
+                    t.cruisingTimeMs = o.optLong("cruisingTimeMs", 0L);
+                    t.fastTimeMs = o.optLong("fastTimeMs", 0L);
                     t.maxSpeedKmh = o.optDouble("maxSpeedKmh", 0.0);
                     t.avgSpeedKmh = o.optDouble("avgSpeedKmh", 0.0);
                     t.avgMovingSpeedKmh = o.optDouble("avgMovingSpeedKmh", 0.0);
@@ -140,6 +158,13 @@ public final class TripCache {
                         t.routeLatLon = new float[pts.length()];
                         for (int j = 0; j < pts.length(); j++) {
                             t.routeLatLon[j] = (float) pts.optDouble(j, 0.0);
+                        }
+                    }
+                    JSONArray spds = o.optJSONArray("routeSpeedsKmh");
+                    if (spds != null) {
+                        t.routeSpeedsKmh = new float[spds.length()];
+                        for (int j = 0; j < spds.length(); j++) {
+                            t.routeSpeedsKmh[j] = (float) spds.optDouble(j, 0.0);
                         }
                     }
                     summary.trips.add(t);

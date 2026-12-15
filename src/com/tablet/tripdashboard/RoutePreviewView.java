@@ -4,30 +4,27 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.view.View;
 
 /**
- * Lightweight 2D Canvas route preview (no Maps SDK overhead).
+ * Lightweight speed-colored 2D Canvas route preview (no Maps SDK overhead).
  */
 public class RoutePreviewView extends View {
 
-    private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint segPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint startPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint endPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bgPaint = new Paint();
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path path = new Path();
     private float[] latLon = null;
+    private float[] speedsKmh = null;
 
     public RoutePreviewView(Context context) {
         super(context);
         bgPaint.setColor(Color.parseColor("#14171C"));
-        linePaint.setColor(Color.parseColor("#00E5FF"));
-        linePaint.setStyle(Paint.Style.STROKE);
-        linePaint.setStrokeWidth(5f);
-        linePaint.setStrokeCap(Paint.Cap.ROUND);
-        linePaint.setStrokeJoin(Paint.Join.ROUND);
+        segPaint.setStyle(Paint.Style.STROKE);
+        segPaint.setStrokeWidth(6f);
+        segPaint.setStrokeCap(Paint.Cap.ROUND);
 
         startPaint.setColor(Color.parseColor("#4CAF50"));
         endPaint.setColor(Color.parseColor("#FF5252"));
@@ -37,9 +34,17 @@ public class RoutePreviewView extends View {
         textPaint.setTextAlign(Paint.Align.CENTER);
     }
 
-    public void setRoute(float[] latLon) {
+    public void setRoute(float[] latLon, float[] speedsKmh) {
         this.latLon = latLon;
+        this.speedsKmh = speedsKmh;
         invalidate();
+    }
+
+    private int colorForSpeed(float spd) {
+        if (spd < 5f) return Color.parseColor("#FF5252");   // Stopped / heavy traffic
+        if (spd < 40f) return Color.parseColor("#FFD740");  // City
+        if (spd < 80f) return Color.parseColor("#00E5FF");  // Cruising
+        return Color.parseColor("#69F0AE");                 // Highway fast
     }
 
     @Override
@@ -74,23 +79,25 @@ public class RoutePreviewView extends View {
         float offsetX = (w - spanLon * scale) / 2f;
         float offsetY = (h - spanLat * scale) / 2f;
 
-        path.reset();
-        float startX = 0, startY = 0, endX = 0, endY = 0;
-        for (int i = 0; i < latLon.length; i += 2) {
-            float x = offsetX + (latLon[i + 1] - minLon) * scale;
-            float y = h - (offsetY + (latLon[i] - minLat) * scale);
-            if (i == 0) {
-                path.moveTo(x, y);
+        float prevX = 0, prevY = 0, startX = 0, startY = 0, endX = 0, endY = 0;
+        int ptCount = latLon.length / 2;
+        for (int p = 0; p < ptCount; p++) {
+            float x = offsetX + (latLon[p * 2 + 1] - minLon) * scale;
+            float y = h - (offsetY + (latLon[p * 2] - minLat) * scale);
+            if (p == 0) {
                 startX = x;
                 startY = y;
             } else {
-                path.lineTo(x, y);
+                float spd = (speedsKmh != null && p < speedsKmh.length) ? speedsKmh[p] : 30f;
+                segPaint.setColor(colorForSpeed(spd));
+                canvas.drawLine(prevX, prevY, x, y, segPaint);
             }
+            prevX = x;
+            prevY = y;
             endX = x;
             endY = y;
         }
 
-        canvas.drawPath(path, linePaint);
         canvas.drawCircle(startX, startY, 9f, startPaint);
         canvas.drawCircle(endX, endY, 9f, endPaint);
     }

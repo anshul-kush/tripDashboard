@@ -30,6 +30,8 @@ public final class TripParser {
 
     public static final class TripStats {
         public String fileName;
+        public String filePath;
+        public String customName;
         public long fileLength;
         public long fileLastModified;
         public int pointCount;
@@ -39,6 +41,9 @@ public final class TripParser {
         public long durationMs;
         public long movingTimeMs;
         public long stoppedTimeMs;
+        public long cityTimeMs;
+        public long cruisingTimeMs;
+        public long fastTimeMs;
         public double maxSpeedKmh;
         public double avgSpeedKmh;
         public double avgMovingSpeedKmh;
@@ -55,8 +60,16 @@ public final class TripParser {
         public double endLat;
         public double endLon;
         public float[] routeLatLon;
+        public float[] routeSpeedsKmh;
         public double mileageKmpl;
         public double dieselPriceInr;
+
+        public String displayTitle() {
+            if (customName != null && !customName.trim().isEmpty()) {
+                return customName.trim();
+            }
+            return formatTime(startEpochMs);
+        }
     }
 
     public static final class DashboardSummary {
@@ -89,14 +102,16 @@ public final class TripParser {
             if (!dir.exists() || !dir.isDirectory()) {
                 continue;
             }
-            File[] files = dir.listFiles((d, name) -> name.toLowerCase(Locale.US).endsWith(".csv"));
+            File[] files = dir.listFiles((d, name) -> {
+                String lower = name.toLowerCase(Locale.US);
+                return lower.endsWith(".csv") && !lower.equals("trip_summary.csv");
+            });
             if (files != null) {
                 csvFiles.addAll(Arrays.asList(files));
             }
         }
 
         summary.sourceFolder = searched.isEmpty() ? "" : searched.get(0);
-        // Sort newest first by lastModified
         Collections.sort(csvFiles, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
 
         for (File f : csvFiles) {
@@ -104,6 +119,7 @@ public final class TripParser {
             TripStats cached = cachedByKey != null ? cachedByKey.get(key) : null;
             TripStats stats = cached != null ? cached : parseFile(f);
             if (stats != null && stats.pointCount >= 2) {
+                stats.filePath = f.getAbsolutePath();
                 if (cached == null) {
                     stats.fileLength = f.length();
                     stats.fileLastModified = f.lastModified();
@@ -111,19 +127,29 @@ public final class TripParser {
                     stats.dieselPriceInr = newTripDieselInr;
                 }
                 summary.trips.add(stats);
-                summary.totalDistanceKm += stats.distanceKm;
-                summary.totalDurationMs += stats.durationMs;
-                summary.totalMovingTimeMs += stats.movingTimeMs;
-                if (stats.maxSpeedKmh > summary.peakSpeedKmh) {
-                    summary.peakSpeedKmh = stats.maxSpeedKmh;
-                }
             }
         }
 
-        if (summary.totalDurationMs > 0) {
-            summary.overallAvgSpeedKmh = summary.totalDistanceKm / (summary.totalDurationMs / 3600000.0);
-        }
+        recomputeSummaryTotals(summary);
         return summary;
+    }
+
+    public static void recomputeSummaryTotals(DashboardSummary summary) {
+        summary.totalDistanceKm = 0;
+        summary.totalDurationMs = 0;
+        summary.totalMovingTimeMs = 0;
+        summary.peakSpeedKmh = 0;
+        for (TripStats t : summary.trips) {
+            summary.totalDistanceKm += t.distanceKm;
+            summary.totalDurationMs += t.durationMs;
+            summary.totalMovingTimeMs += t.movingTimeMs;
+            if (t.maxSpeedKmh > summary.peakSpeedKmh) {
+                summary.peakSpeedKmh = t.maxSpeedKmh;
+            }
+        }
+        summary.overallAvgSpeedKmh = summary.totalDurationMs > 0
+                ? summary.totalDistanceKm / (summary.totalDurationMs / 3600000.0)
+                : 0.0;
     }
 
     public static String cacheKey(String fileName, long length, long lastModified) {
@@ -156,11 +182,13 @@ public final class TripParser {
 
             TripStats stats = new TripStats();
             stats.fileName = file.getName();
+            stats.filePath = file.getAbsolutePath();
             stats.minAltitudeM = Double.MAX_VALUE;
             stats.maxAltitudeM = -Double.MAX_VALUE;
 
             List<Double> ptsLat = new ArrayList<>();
             List<Double> ptsLon = new ArrayList<>();
+            List<Double> ptsSpeed = new ArrayList<>();
 
             long prevTime = -1L;
             double prevLat = 0;
@@ -231,8 +259,9 @@ public final class TripParser {
                 stats.endLon = lon;
                 stats.pointCount++;
 
-                ptsLat.add(lat);
-                ptsLon.add(lon);
+                double speedKmh = (!Double.isNaN(reportedSpeedMs) && reportedSpeedMs >= 0)
+                        ? reportedSpeedMs * 3.6
+                        : 0.0;
 
                 if (prevTime > 0 && ts > prevTime) {
                     long dtMs = ts - prevTime;
@@ -243,9 +272,9 @@ public final class TripParser {
                         stats.distanceKm += (segDistM / 1000.0);
                     }
 
-                    double speedKmh = !Double.isNaN(reportedSpeedMs) && reportedSpeedMs >= 0
-                            ? reportedSpeedMs * 3.6
-                            : impliedSpeedKmh;
+                    if (Double.isNaN(reportedSpeedMs) || reportedSpeedMs < 0) {
+                        speedKmh = impliedSpeedKmh;
+                    }
 
                     if (speedKmh <= MAX_PLAUSIBLE_SPEED_KMH) {
                         if (speedKmh > stats.maxSpeedKmh) {
@@ -253,6 +282,13 @@ public final class TripParser {
                         }
                         if (speedKmh >= MOVING_THRESHOLD_KMH) {
                             stats.movingTimeMs += dtMs;
+                            if (speedKmh < 40.0) {
+                                stats.cityTimeMs += dtMs;
+                            } else if (speedKmh < 80.0) {
+                                stats.cruisingTimeMs += dtMs;
+                            } else {
+                                stats.fastTimeMs += dtMs;
+                            }
                             if (inStop && currentStopMs >= MIN_STOP_DURATION_MS) {
                                 stats.stopCount++;
                                 if (currentStopMs > stats.longestStopMs) {
@@ -268,6 +304,10 @@ public final class TripParser {
                         }
                     }
                 }
+
+                ptsLat.add(lat);
+                ptsLon.add(lon);
+                ptsSpeed.add(Math.min(speedKmh, MAX_PLAUSIBLE_SPEED_KMH));
 
                 prevTime = ts;
                 prevLat = lat;
@@ -295,21 +335,28 @@ public final class TripParser {
                 stats.avgSatellites = sumSat / countSat;
             }
 
-            // Downsample route preview to at most 250 points for fast canvas drawing
+            // Downsample route preview to at most 250 points
             int totalPts = ptsLat.size();
             int step = Math.max(1, totalPts / 250);
             List<Float> packed = new ArrayList<>();
+            List<Float> packedSpd = new ArrayList<>();
             for (int i = 0; i < totalPts; i += step) {
                 packed.add(ptsLat.get(i).floatValue());
                 packed.add(ptsLon.get(i).floatValue());
+                packedSpd.add(ptsSpeed.get(i).floatValue());
             }
             if (totalPts > 1 && (totalPts - 1) % step != 0) {
                 packed.add(ptsLat.get(totalPts - 1).floatValue());
                 packed.add(ptsLon.get(totalPts - 1).floatValue());
+                packedSpd.add(ptsSpeed.get(totalPts - 1).floatValue());
             }
             stats.routeLatLon = new float[packed.size()];
             for (int i = 0; i < packed.size(); i++) {
                 stats.routeLatLon[i] = packed.get(i);
+            }
+            stats.routeSpeedsKmh = new float[packedSpd.size()];
+            for (int i = 0; i < packedSpd.size(); i++) {
+                stats.routeSpeedsKmh[i] = packedSpd.get(i);
             }
 
             return stats;
@@ -370,6 +417,13 @@ public final class TripParser {
     public static String formatTime(long epochMs) {
         if (epochMs <= 0) return "--";
         return DateTimeFormatter.ofPattern("dd MMM HH:mm", Locale.US)
+                .withZone(ZoneId.systemDefault())
+                .format(Instant.ofEpochMilli(epochMs));
+    }
+
+    public static String formatIso(long epochMs) {
+        if (epochMs <= 0) return "";
+        return DateTimeFormatter.ISO_OFFSET_DATE_TIME
                 .withZone(ZoneId.systemDefault())
                 .format(Instant.ofEpochMilli(epochMs));
     }
