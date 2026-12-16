@@ -27,6 +27,7 @@ public final class TripParser {
     private static final double MOVING_THRESHOLD_KMH = 2.0;
     private static final double MAX_PLAUSIBLE_SPEED_KMH = 220.0;
     private static final long MIN_STOP_DURATION_MS = 15_000L;
+    public static final double MIN_TRIP_DISTANCE_KM = 0.200;
 
     public static final class TripStats {
         public String fileName;
@@ -80,6 +81,7 @@ public final class TripParser {
         public double overallAvgSpeedKmh;
         public double peakSpeedKmh;
         public String sourceFolder;
+        public int removedShortTrips;
     }
 
     private TripParser() {
@@ -118,7 +120,7 @@ public final class TripParser {
             String key = cacheKey(f.getName(), f.length(), f.lastModified());
             TripStats cached = cachedByKey != null ? cachedByKey.get(key) : null;
             TripStats stats = cached != null ? cached : parseFile(f);
-            if (stats != null && stats.pointCount >= 2) {
+            if (stats != null && stats.pointCount >= 2 && stats.distanceKm >= MIN_TRIP_DISTANCE_KM) {
                 stats.filePath = f.getAbsolutePath();
                 if (cached == null) {
                     stats.fileLength = f.length();
@@ -127,6 +129,9 @@ public final class TripParser {
                     stats.dieselPriceInr = newTripDieselInr;
                 }
                 summary.trips.add(stats);
+            } else if (stats != null && stats.distanceKm < MIN_TRIP_DISTANCE_KM) {
+                f.delete();
+                summary.removedShortTrips++;
             }
         }
 

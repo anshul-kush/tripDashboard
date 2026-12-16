@@ -670,15 +670,22 @@ public class MainActivity extends Activity {
         if (summary.trips.isEmpty()) {
             selectedTrip = null;
             tripListContainer.removeAllViews();
-            statusText.setText(String.format(Locale.US, "No trip CSVs found (%d ms)", elapsedMs));
+            String extra = summary.removedShortTrips > 0
+                    ? String.format(Locale.US, " • %d short (<200m) removed", summary.removedShortTrips)
+                    : "";
+            statusText.setText(String.format(Locale.US, "No valid trips found (%d ms%s)", elapsedMs, extra));
             summaryValueText.setText("Trips: 0  •  Folder: " + summary.sourceFolder);
             routePreviewView.setRoute(null, null);
             detailTitleText.setText("TRIP METRICS");
-            detailMetricsText.setText("No .csv trip files with >= 2 GPS points found yet.\n\nTrips are logged automatically outdoors when driving.");
+            detailMetricsText.setText("No .csv trip files >= 200 m found yet.\n\nTrips are logged automatically outdoors when driving.");
             return;
         }
 
-        statusText.setText(String.format(Locale.US, "Analyzed %d trip(s) in %d ms (saved)", summary.trips.size(), elapsedMs));
+        String extra = summary.removedShortTrips > 0
+                ? String.format(Locale.US, " • %d <200m removed", summary.removedShortTrips)
+                : "";
+        statusText.setText(String.format(Locale.US, "Analyzed %d trip(s) in %d ms (saved%s)",
+                summary.trips.size(), elapsedMs, extra));
         if (selectedTrip == null || !summary.trips.contains(selectedTrip)) {
             selectedTrip = summary.trips.get(0);
         }

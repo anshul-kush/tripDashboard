@@ -8,7 +8,7 @@ An **ultra-lightweight (~36 KB)**, landscape-first Android trip analytics dashbo
 
 Car tablets often run heavy navigation + media apps side-by-side on limited RAM. **Trip Dashboard** stays completely idle until you want to review your drives:
 
-- **⚡ Zero Background Drain:** Runs no background services or location listeners. Everything happens only when you tap **Analyze Trips**.
+- **⚡ Zero Background Drain:** Runs no background services or location listeners. Everything happens only when you tap **Analyze Trips** (automatically skipping and deleting short `< 200 m` `.csv` logs).
 - **💾 Persists Across Restarts:** Saves analyzed trips locally (`trip_cache.json`) so your trip history is still there after a tablet reboot. Re-analyzing only parses new or updated `.csv` files.
 - **📅 Date-Range Filters:** Filter totals and trip lists by **All**, **Today**, **7d**, or **30d**.
 - **⛽ Smart Mileage & Live Delhi Diesel Cost:**

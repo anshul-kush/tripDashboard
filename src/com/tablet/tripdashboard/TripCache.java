@@ -167,9 +167,12 @@ public final class TripCache {
                             t.routeSpeedsKmh[j] = (float) spds.optDouble(j, 0.0);
                         }
                     }
-                    summary.trips.add(t);
+                    if (t.pointCount >= 2 && t.distanceKm >= TripParser.MIN_TRIP_DISTANCE_KM) {
+                        summary.trips.add(t);
+                    }
                 }
             }
+            TripParser.recomputeSummaryTotals(summary);
             return summary;
         } catch (Exception e) {
             return null;
