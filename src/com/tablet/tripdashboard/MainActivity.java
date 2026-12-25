@@ -34,8 +34,6 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -60,19 +58,10 @@ public class MainActivity extends Activity {
     private static final double DEFAULT_MILEAGE_KMPL = 22.0;
     private static final double DEFAULT_DIESEL_INR = 95.20;
 
-    private static final String[] GARAGE_KEYS = {"service", "insurance", "puc", "tyres", "battery"};
-    private static final String[] GARAGE_LABELS = {"Engine Service", "Insurance", "PUC Certificate", "Tyres Check", "Battery Health"};
-
     private enum DateFilter {
         ALL("All"), TODAY("Today"), WEEK("7d"), MONTH("30d");
         final String label;
         DateFilter(String label) { this.label = label; }
-    }
-
-    private enum MidTab {
-        OVERVIEW("Overview"), FUEL("Fuel Chart"), GARAGE("Garage");
-        final String label;
-        MidTab(String label) { this.label = label; }
     }
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -100,12 +89,7 @@ public class MainActivity extends Activity {
     private LinearLayout drivingBarContainer;
     private TextView drivingLegendText;
 
-    // Middle column tabs
-    private final Map<MidTab, Button> midTabButtons = new HashMap<>();
-    private LinearLayout overviewPane, fuelPane, garagePane;
-    private FuelChartView fuelChartView;
-    private TextView fuelSummaryText;
-    private LinearLayout garageListContainer;
+    private LinearLayout overviewPane;
 
     // Right column route + replay
     private RoutePreviewView routePreviewView;
@@ -136,7 +120,6 @@ public class MainActivity extends Activity {
     private TripParser.DashboardSummary lastSummary;
     private TripParser.TripStats selectedTrip;
     private DateFilter activeFilter = DateFilter.ALL;
-    private MidTab activeMidTab = MidTab.OVERVIEW;
     private boolean suppressWatcher = false;
 
     @Override
@@ -347,7 +330,7 @@ public class MainActivity extends Activity {
         body.addView(listCard);
 
         if (wideLandscape) {
-            // Middle Column: Header + Segmented Tabs + Overview/Fuel/Garage Panes
+            // Middle Column: Header + Driving Bar + Metrics
             LinearLayout metricsCard = makeCard();
             LinearLayout.LayoutParams midLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.MATCH_PARENT, 1.13f);
@@ -355,15 +338,8 @@ public class MainActivity extends Activity {
             metricsCard.setLayoutParams(midLp);
 
             metricsCard.addView(makeMetricsHeaderRow());
-            metricsCard.addView(makeMidTabBar());
-
             overviewPane = buildOverviewPane();
-            fuelPane = buildFuelPane();
-            garagePane = buildGaragePane();
             metricsCard.addView(overviewPane);
-            metricsCard.addView(fuelPane);
-            metricsCard.addView(garagePane);
-            updateMidTabVisibility();
 
             body.addView(metricsCard);
 
@@ -461,47 +437,6 @@ public class MainActivity extends Activity {
         return new TextView[]{valTv, subTv};
     }
 
-    private LinearLayout makeMidTabBar() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(dp(3), dp(3), dp(3), dp(3));
-        bar.setBackground(makeRoundedBg("#12161D", 8));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(6);
-        bar.setLayoutParams(lp);
-
-        for (MidTab tab : MidTab.values()) {
-            Button b = new Button(this);
-            b.setText(tab.label);
-            b.setAllCaps(false);
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            b.setTypeface(Typeface.DEFAULT_BOLD);
-            b.setPadding(dp(8), dp(4), dp(8), dp(4));
-            b.setMinimumHeight(0);
-            b.setMinHeight(0);
-            b.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            b.setOnClickListener(v -> {
-                activeMidTab = tab;
-                updateMidTabVisibility();
-            });
-            midTabButtons.put(tab, b);
-            bar.addView(b);
-        }
-        return bar;
-    }
-
-    private void updateMidTabVisibility() {
-        for (Map.Entry<MidTab, Button> entry : midTabButtons.entrySet()) {
-            boolean sel = entry.getKey() == activeMidTab;
-            entry.getValue().setBackground(makeRoundedBg(sel ? "#00E5FF" : "#12161D", 6));
-            entry.getValue().setTextColor(sel ? Color.parseColor("#0B0D10") : Color.parseColor("#8A93A2"));
-        }
-        if (overviewPane != null) overviewPane.setVisibility(activeMidTab == MidTab.OVERVIEW ? View.VISIBLE : View.GONE);
-        if (fuelPane != null) fuelPane.setVisibility(activeMidTab == MidTab.FUEL ? View.VISIBLE : View.GONE);
-        if (garagePane != null) garagePane.setVisibility(activeMidTab == MidTab.GARAGE ? View.VISIBLE : View.GONE);
-    }
-
     private LinearLayout buildOverviewPane() {
         LinearLayout pane = new LinearLayout(this);
         pane.setOrientation(LinearLayout.VERTICAL);
@@ -541,163 +476,6 @@ public class MainActivity extends Activity {
         detailScroll.addView(detailMetricsText);
         pane.addView(detailScroll);
         return pane;
-    }
-
-    private LinearLayout buildFuelPane() {
-        LinearLayout pane = new LinearLayout(this);
-        pane.setOrientation(LinearLayout.VERTICAL);
-        pane.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        fuelSummaryText = new TextView(this);
-        fuelSummaryText.setText("Recent trip fuel cost (₹)");
-        fuelSummaryText.setTextColor(Color.parseColor("#A5AEBD"));
-        fuelSummaryText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fsLp.topMargin = dp(8);
-        fuelSummaryText.setLayoutParams(fsLp);
-        pane.addView(fuelSummaryText);
-
-        fuelChartView = new FuelChartView(this);
-        LinearLayout.LayoutParams fcLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        fcLp.topMargin = dp(6);
-        fuelChartView.setLayoutParams(fcLp);
-        pane.addView(fuelChartView);
-        return pane;
-    }
-
-    private LinearLayout buildGaragePane() {
-        LinearLayout pane = new LinearLayout(this);
-        pane.setOrientation(LinearLayout.VERTICAL);
-        pane.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        TextView hint = new TextView(this);
-        hint.setText("Tap any item to update due date (YYYY-MM-DD)");
-        hint.setTextColor(Color.parseColor("#8A93A2"));
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hLp.topMargin = dp(8);
-        hint.setLayoutParams(hLp);
-        pane.addView(hint);
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        sLp.topMargin = dp(6);
-        scroll.setLayoutParams(sLp);
-
-        garageListContainer = new LinearLayout(this);
-        garageListContainer.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(garageListContainer);
-        pane.addView(scroll);
-
-        refreshGarageCards();
-        return pane;
-    }
-
-    private void refreshGarageCards() {
-        if (garageListContainer == null) return;
-        garageListContainer.removeAllViews();
-        LocalDate today = LocalDate.now();
-        for (int i = 0; i < GARAGE_KEYS.length; i++) {
-            final String key = GARAGE_KEYS[i];
-            final String label = GARAGE_LABELS[i];
-            String dueStr = prefs.getString("garage_due_" + key, "");
-
-            String badgeText = "Set Date";
-            String badgeBg = "#262B34";
-            int badgeColor = Color.parseColor("#A5AEBD");
-            String sub = "No due date set";
-
-            if (!dueStr.isEmpty()) {
-                try {
-                    LocalDate due = LocalDate.parse(dueStr);
-                    long days = ChronoUnit.DAYS.between(today, due);
-                    sub = "Due: " + dueStr;
-                    if (days < 0) {
-                        badgeText = "Overdue";
-                        badgeBg = "#4A1E24";
-                        badgeColor = Color.parseColor("#FF8A80");
-                    } else if (days <= 30) {
-                        badgeText = days + "d left";
-                        badgeBg = "#423615";
-                        badgeColor = Color.parseColor("#FFD740");
-                    } else {
-                        badgeText = "OK";
-                        badgeBg = "#173A2A";
-                        badgeColor = Color.parseColor("#69F0AE");
-                    }
-                } catch (Exception ignored) {
-                    sub = "Date: " + dueStr;
-                }
-            }
-
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.HORIZONTAL);
-            card.setGravity(Gravity.CENTER_VERTICAL);
-            card.setPadding(dp(10), dp(8), dp(10), dp(8));
-            card.setBackground(makeBorderedBg("#1E242E", "#2A3441", 8));
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            cLp.bottomMargin = dp(6);
-            card.setLayoutParams(cLp);
-
-            LinearLayout left = new LinearLayout(this);
-            left.setOrientation(LinearLayout.VERTICAL);
-            left.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            TextView title = new TextView(this);
-            title.setText(label);
-            title.setTextColor(Color.WHITE);
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            title.setTypeface(Typeface.DEFAULT_BOLD);
-            left.addView(title);
-
-            TextView subTv = new TextView(this);
-            subTv.setText(sub);
-            subTv.setTextColor(Color.parseColor("#8A93A2"));
-            subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            left.addView(subTv);
-            card.addView(left);
-
-            TextView badge = new TextView(this);
-            badge.setText(badgeText);
-            badge.setTextColor(badgeColor);
-            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            badge.setTypeface(Typeface.DEFAULT_BOLD);
-            badge.setPadding(dp(8), dp(4), dp(8), dp(4));
-            badge.setBackground(makeRoundedBg(badgeBg, 6));
-            card.addView(badge);
-
-            card.setOnClickListener(v -> promptGarageDate(key, label, dueStr));
-            garageListContainer.addView(card);
-        }
-    }
-
-    private void promptGarageDate(String key, String label, String current) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(12), dp(20), dp(4));
-
-        EditText input = new EditText(this);
-        input.setSingleLine(true);
-        input.setHint("YYYY-MM-DD (e.g. " + LocalDate.now().plusMonths(6).format(DateTimeFormatter.ISO_LOCAL_DATE) + ")");
-        input.setText(current);
-        box.addView(input);
-
-        new AlertDialog.Builder(this)
-                .setTitle(label + " Due Date")
-                .setView(box)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", (d, w) -> {
-                    prefs.edit().putString("garage_due_" + key, input.getText().toString().trim()).apply();
-                    refreshGarageCards();
-                })
-                .show();
     }
 
     private LinearLayout buildReplayControlsRow() {
@@ -1167,7 +945,6 @@ public class MainActivity extends Activity {
             routePreviewView.setRoute(null, null);
             detailTitleText.setText("TRIP METRICS");
             detailMetricsText.setText("No trips in \"" + activeFilter.label + "\" range.");
-            if (fuelChartView != null) fuelChartView.setEntries(null);
             return;
         }
 
@@ -1177,10 +954,8 @@ public class MainActivity extends Activity {
 
         double totalDist = 0, totalFuelL = 0, totalCostInr = 0, peakSpeed = 0;
         long totalDur = 0, totalMov = 0;
-        List<FuelChartView.BarEntry> chartEntries = new ArrayList<>();
 
-        for (int i = filtered.size() - 1; i >= 0; i--) {
-            TripParser.TripStats trip = filtered.get(i);
+        for (TripParser.TripStats trip : filtered) {
             double m = trip.mileageKmpl > 0 ? trip.mileageKmpl : getMileageKmpl();
             double p = trip.dieselPriceInr > 0 ? trip.dieselPriceInr : getDieselPriceInr();
             double f = trip.distanceKm / m;
@@ -1191,20 +966,10 @@ public class MainActivity extends Activity {
             if (trip.maxSpeedKmh > peakSpeed) peakSpeed = trip.maxSpeedKmh;
             totalFuelL += f;
             totalCostInr += c;
-
-            String shortLbl = trip.displayTitle();
-            if (shortLbl.length() > 6) shortLbl = shortLbl.substring(0, 6);
-            chartEntries.add(new FuelChartView.BarEntry(shortLbl, c, trip.distanceKm));
         }
         double overallAvg = totalDur > 0 ? totalDist / (totalDur / 3600000.0) : 0.0;
 
         updateKpiTiles(filtered.size(), totalDist, totalDur, totalMov, overallAvg, peakSpeed, totalFuelL, totalCostInr);
-        if (fuelChartView != null) {
-            fuelChartView.setEntries(chartEntries);
-            double perKm = totalDist > 0 ? totalCostInr / totalDist : 0.0;
-            fuelSummaryText.setText(String.format(Locale.US,
-                    "%d trips • %.2f L • ₹%.0f total (₹%.2f/km)", filtered.size(), totalFuelL, totalCostInr, perKm));
-        }
 
         tripListContainer.removeAllViews();
         for (TripParser.TripStats trip : filtered) {
