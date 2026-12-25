@@ -55,6 +55,7 @@ public class MainActivity extends Activity {
     private static final String KEY_MILEAGE = "mileage_kmpl";
     private static final String KEY_DIESEL_PRICE = "diesel_price_inr";
     private static final String KEY_PRICE_UPDATED = "diesel_price_updated";
+    private static final String KEY_DARK_MODE = "dark_mode";
     private static final double DEFAULT_MILEAGE_KMPL = 22.0;
     private static final double DEFAULT_DIESEL_INR = 95.20;
 
@@ -123,11 +124,13 @@ public class MainActivity extends Activity {
     private TripParser.TripStats selectedTrip;
     private DateFilter activeFilter = DateFilter.ALL;
     private boolean suppressWatcher = false;
+    private boolean isDarkMode = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        isDarkMode = prefs.getBoolean(KEY_DARK_MODE, true);
         buildUi();
         loadPersistedCache();
     }
@@ -153,13 +156,34 @@ public class MainActivity extends Activity {
         });
     }
 
+    private String cBg() { return isDarkMode ? "#0F131A" : "#F1F5F9"; }
+    private String cCard() { return isDarkMode ? "#171D26" : "#FFFFFF"; }
+    private String cSubCard() { return isDarkMode ? "#11161E" : "#F8FAFC"; }
+    private String cBorder() { return isDarkMode ? "#25303E" : "#CBD5E1"; }
+    private int cText() { return isDarkMode ? Color.WHITE : Color.parseColor("#0F172A"); }
+    private int cMuted() { return Color.parseColor(isDarkMode ? "#8A93A2" : "#64748B"); }
+    private String cAccent() { return isDarkMode ? "#00E5FF" : "#0284C7"; }
+    private int cAccentText() { return isDarkMode ? Color.parseColor("#0B0D10") : Color.WHITE; }
+    private String cBtnBg() { return isDarkMode ? "#242D3A" : "#E2E8F0"; }
+
+    private void toggleDarkMode() {
+        isDarkMode = !isDarkMode;
+        prefs.edit().putBoolean(KEY_DARK_MODE, isDarkMode).apply();
+        String prevStatus = statusText != null ? statusText.getText().toString() : "Ready";
+        buildUi();
+        statusText.setText(prevStatus);
+        if (lastSummary != null && !lastSummary.trips.isEmpty()) {
+            refreshCostDisplay();
+        }
+    }
+
     private void buildUi() {
         int screenWidthDp = getResources().getConfiguration().screenWidthDp;
         boolean wideLandscape = screenWidthDp >= 720;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.parseColor("#0F131A"));
+        root.setBackgroundColor(Color.parseColor(cBg()));
         root.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         // 1. SINGLE SLIM HEADER BAR
@@ -167,7 +191,7 @@ public class MainActivity extends Activity {
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setPadding(dp(12), dp(7), dp(12), dp(7));
-        topBar.setBackground(makeBorderedBg("#171D26", "#25303E", 10));
+        topBar.setBackground(makeBorderedBg(cCard(), cBorder(), 10));
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
@@ -175,14 +199,14 @@ public class MainActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText("Trip Dashboard");
-        title.setTextColor(Color.WHITE);
+        title.setTextColor(cText());
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(title);
 
         statusText = new TextView(this);
         statusText.setText("Ready — /sdcard/GPSLogger");
-        statusText.setTextColor(Color.parseColor("#8A93A2"));
+        statusText.setTextColor(cMuted());
         statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         statusText.setSingleLine(true);
         titleCol.addView(statusText);
@@ -192,7 +216,8 @@ public class MainActivity extends Activity {
         LinearLayout filterPill = new LinearLayout(this);
         filterPill.setOrientation(LinearLayout.HORIZONTAL);
         filterPill.setPadding(dp(3), dp(3), dp(3), dp(3));
-        filterPill.setBackground(makeBorderedBg("#10141C", "#25303E", 8));
+        filterPill.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
+        filterButtons.clear();
         for (DateFilter df : DateFilter.values()) {
             Button b = new Button(this);
             b.setText(df.label);
@@ -219,8 +244,13 @@ public class MainActivity extends Activity {
         spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
         topBar.addView(spacer);
 
-        fuelChipBtn = makeSmallButton(formatFuelChip(), "#10141C", Color.parseColor("#E6EAF0"));
-        fuelChipBtn.setBackground(makeBorderedBg("#10141C", "#25303E", 8));
+        Button themeBtn = makeSmallButton(isDarkMode ? "☀ Light" : "🌙 Dark", cSubCard(), cText());
+        themeBtn.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
+        themeBtn.setOnClickListener(v -> toggleDarkMode());
+        topBar.addView(themeBtn);
+
+        fuelChipBtn = makeSmallButton(formatFuelChip(), cSubCard(), cText());
+        fuelChipBtn.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
         fuelChipBtn.setOnClickListener(v -> {
             int vis = fuelDrawer.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE;
             fuelDrawer.setVisibility(vis);
@@ -230,13 +260,13 @@ public class MainActivity extends Activity {
         analyzeBtn = new Button(this);
         analyzeBtn.setText("Analyze Trips");
         analyzeBtn.setAllCaps(false);
-        analyzeBtn.setTextColor(Color.parseColor("#0B0D10"));
+        analyzeBtn.setTextColor(cAccentText());
         analyzeBtn.setTypeface(Typeface.DEFAULT_BOLD);
         analyzeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         analyzeBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
         analyzeBtn.setMinimumHeight(0);
         analyzeBtn.setMinHeight(0);
-        analyzeBtn.setBackground(makeRoundedBg("#00E5FF", 8));
+        analyzeBtn.setBackground(makeRoundedBg(cAccent(), 8));
         LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         abLp.leftMargin = dp(8);
@@ -251,7 +281,7 @@ public class MainActivity extends Activity {
         fuelDrawer.setOrientation(LinearLayout.HORIZONTAL);
         fuelDrawer.setGravity(Gravity.CENTER_VERTICAL);
         fuelDrawer.setPadding(dp(12), dp(6), dp(12), dp(6));
-        fuelDrawer.setBackground(makeBorderedBg("#171D26", "#25303E", 10));
+        fuelDrawer.setBackground(makeBorderedBg(cCard(), cBorder(), 10));
         LinearLayout.LayoutParams fdLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         fdLp.topMargin = dp(6);
@@ -266,18 +296,18 @@ public class MainActivity extends Activity {
         dieselPriceInput = makeNumericInput(String.format(Locale.US, "%.2f", getDieselPriceInr()));
         fuelDrawer.addView(dieselPriceInput);
 
-        fetchPriceBtn = makeSmallButton("Fetch Delhi Price", "#242D3A", Color.WHITE);
+        fetchPriceBtn = makeSmallButton("Fetch Delhi Price", cBtnBg(), cText());
         fetchPriceBtn.setOnClickListener(v -> fetchDelhiDieselPrice());
         fuelDrawer.addView(fetchPriceBtn);
 
         cacheInfoText = new TextView(this);
         cacheInfoText.setText("  " + prefs.getString(KEY_PRICE_UPDATED, "Cached"));
-        cacheInfoText.setTextColor(Color.parseColor("#8A93A2"));
+        cacheInfoText.setTextColor(cMuted());
         cacheInfoText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         cacheInfoText.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         fuelDrawer.addView(cacheInfoText);
 
-        exportBtn = makeSmallButton("Export CSV", "#242D3A", Color.WHITE);
+        exportBtn = makeSmallButton("Export CSV", cBtnBg(), cText());
         exportBtn.setOnClickListener(v -> exportSummaryCsv());
         fuelDrawer.addView(exportBtn);
 
@@ -341,7 +371,7 @@ public class MainActivity extends Activity {
 
         detailTitleText = new TextView(this);
         detailTitleText.setText("Select a trip");
-        detailTitleText.setTextColor(Color.WHITE);
+        detailTitleText.setTextColor(cText());
         detailTitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
         detailTitleText.setTypeface(Typeface.DEFAULT_BOLD);
         detailTitleText.setSingleLine(true);
@@ -350,22 +380,23 @@ public class MainActivity extends Activity {
 
         detailSubText = new TextView(this);
         detailSubText.setText("Tap Analyze Trips to load recorded drives");
-        detailSubText.setTextColor(Color.parseColor("#8A93A2"));
+        detailSubText.setTextColor(cMuted());
         detailSubText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         detailSubText.setSingleLine(true);
         detailSubText.setEllipsize(TextUtils.TruncateAt.END);
         hdrTextCol.addView(detailSubText);
         hdrRow.addView(hdrTextCol);
 
-        Button cardBtn = makeSmallButton("Trip Card", "#242D3A", Color.WHITE);
+        Button cardBtn = makeSmallButton("Trip Card", cBtnBg(), cText());
         cardBtn.setOnClickListener(v -> showShareableTripCard());
         hdrRow.addView(cardBtn);
 
-        Button renameBtn = makeSmallButton("Rename", "#242D3A", Color.WHITE);
+        Button renameBtn = makeSmallButton("Rename", cBtnBg(), cText());
         renameBtn.setOnClickListener(v -> promptRenameSelectedTrip());
         hdrRow.addView(renameBtn);
 
-        Button deleteBtn = makeSmallButton("Delete", "#3B2024", Color.parseColor("#FF8A80"));
+        Button deleteBtn = makeSmallButton("Delete", isDarkMode ? "#3B2024" : "#FEE2E2",
+                Color.parseColor(isDarkMode ? "#FF8A80" : "#DC2626"));
         deleteBtn.setOnClickListener(v -> confirmDeleteSelectedTrip());
         hdrRow.addView(deleteBtn);
         detailWorkspace.addView(hdrRow);
@@ -378,10 +409,10 @@ public class MainActivity extends Activity {
         hrLp.topMargin = dp(8);
         heroRow.setLayoutParams(hrLp);
 
-        heroDistVal = addHeroTile(heroRow, "Distance", "0.0 km", "#00E5FF", false);
-        heroDurVal = addHeroTile(heroRow, "Duration", "0m", "#FFFFFF", true);
-        heroSpdVal = addHeroTile(heroRow, "Avg / Peak", "0 / 0 km/h", "#FFD740", true);
-        heroCostVal = addHeroTile(heroRow, "Est. Fuel Cost", "₹0", "#69F0AE", true);
+        heroDistVal = addHeroTile(heroRow, "Distance", "0.0 km", cAccent(), false);
+        heroDurVal = addHeroTile(heroRow, "Duration", "0m", isDarkMode ? "#FFFFFF" : "#0F172A", true);
+        heroSpdVal = addHeroTile(heroRow, "Avg / Peak", "0 / 0 km/h", isDarkMode ? "#FFD740" : "#D97706", true);
+        heroCostVal = addHeroTile(heroRow, "Est. Fuel Cost", "₹0", isDarkMode ? "#69F0AE" : "#16A34A", true);
         detailWorkspace.addView(heroRow);
 
         // Bottom Split: Left (Driving Mix + 2x2 Grid) | Right (Route + Replay + Maps)
@@ -406,7 +437,7 @@ public class MainActivity extends Activity {
         LinearLayout mixCard = new LinearLayout(this);
         mixCard.setOrientation(LinearLayout.VERTICAL);
         mixCard.setPadding(dp(10), dp(8), dp(10), dp(8));
-        mixCard.setBackground(makeBorderedBg("#11161E", "#25303E", 8));
+        mixCard.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
 
         LinearLayout mixHdr = new LinearLayout(this);
         mixHdr.setOrientation(LinearLayout.HORIZONTAL);
@@ -416,7 +447,7 @@ public class MainActivity extends Activity {
 
         mixPerKmText = new TextView(this);
         mixPerKmText.setText("₹0.00/km");
-        mixPerKmText.setTextColor(Color.WHITE);
+        mixPerKmText.setTextColor(cText());
         mixPerKmText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         mixPerKmText.setTypeface(Typeface.DEFAULT_BOLD);
         mixHdr.addView(mixPerKmText);
@@ -428,12 +459,12 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(8));
         dbLp.topMargin = dp(6);
         drivingBarContainer.setLayoutParams(dbLp);
-        drivingBarContainer.setBackground(makeRoundedBg("#1B222D", 4));
+        drivingBarContainer.setBackground(makeRoundedBg(cBtnBg(), 4));
         mixCard.addView(drivingBarContainer);
 
         drivingLegendText = new TextView(this);
         drivingLegendText.setText("Idle 0% • City 0% • Cruise 0% • 80+ 0%");
-        drivingLegendText.setTextColor(Color.parseColor("#8A93A2"));
+        drivingLegendText.setTextColor(cMuted());
         drivingLegendText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         LinearLayout.LayoutParams dlLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -476,7 +507,7 @@ public class MainActivity extends Activity {
         LinearLayout routeCol = new LinearLayout(this);
         routeCol.setOrientation(LinearLayout.VERTICAL);
         routeCol.setPadding(dp(10), dp(8), dp(10), dp(8));
-        routeCol.setBackground(makeBorderedBg("#11161E", "#25303E", 8));
+        routeCol.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
         routeCol.setLayoutParams(new LinearLayout.LayoutParams(
                 wideLandscape ? 0 : ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -490,12 +521,13 @@ public class MainActivity extends Activity {
 
         TextView rLeg = new TextView(this);
         rLeg.setText("● <5  ● <40  ● <80  ● 80+");
-        rLeg.setTextColor(Color.parseColor("#8A93A2"));
+        rLeg.setTextColor(cMuted());
         rLeg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         routeHdr.addView(rLeg);
         routeCol.addView(routeHdr);
 
         routePreviewView = new RoutePreviewView(this);
+        routePreviewView.setDarkMode(isDarkMode);
         LinearLayout.LayoutParams rpLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         rpLp.topMargin = dp(5);
@@ -508,13 +540,13 @@ public class MainActivity extends Activity {
         Button mapsBtn = new Button(this);
         mapsBtn.setText("Open Route in Google Maps");
         mapsBtn.setAllCaps(false);
-        mapsBtn.setTextColor(Color.parseColor("#0B0D10"));
+        mapsBtn.setTextColor(cAccentText());
         mapsBtn.setTypeface(Typeface.DEFAULT_BOLD);
         mapsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         mapsBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
         mapsBtn.setMinimumHeight(0);
         mapsBtn.setMinHeight(0);
-        mapsBtn.setBackground(makeRoundedBg("#00E5FF", 7));
+        mapsBtn.setBackground(makeRoundedBg(cAccent(), 7));
         LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mbLp.topMargin = dp(6);
@@ -534,14 +566,14 @@ public class MainActivity extends Activity {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setPadding(dp(10), dp(7), dp(10), dp(7));
-        tile.setBackground(makeBorderedBg("#11161E", "#25303E", 8));
+        tile.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         if (leftMargin) lp.leftMargin = dp(6);
         tile.setLayoutParams(lp);
 
         TextView lbl = new TextView(this);
         lbl.setText(label);
-        lbl.setTextColor(Color.parseColor("#8A93A2"));
+        lbl.setTextColor(cMuted());
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         lbl.setSingleLine(true);
         tile.addView(lbl);
@@ -563,21 +595,21 @@ public class MainActivity extends Activity {
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER_VERTICAL);
         tile.setPadding(dp(10), dp(7), dp(10), dp(7));
-        tile.setBackground(makeBorderedBg("#11161E", "#25303E", 8));
+        tile.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
         if (leftMargin) lp.leftMargin = dp(6);
         tile.setLayoutParams(lp);
 
         TextView lbl = new TextView(this);
         lbl.setText(label);
-        lbl.setTextColor(Color.parseColor("#8A93A2"));
+        lbl.setTextColor(cMuted());
         lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         lbl.setSingleLine(true);
         tile.addView(lbl);
 
         TextView val = new TextView(this);
         val.setText(valInit);
-        val.setTextColor(Color.WHITE);
+        val.setTextColor(cText());
         val.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         val.setTypeface(Typeface.DEFAULT_BOLD);
         val.setSingleLine(true);
@@ -585,7 +617,7 @@ public class MainActivity extends Activity {
 
         TextView sub = new TextView(this);
         sub.setText(subInit);
-        sub.setTextColor(Color.parseColor("#8A93A2"));
+        sub.setTextColor(cMuted());
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         sub.setSingleLine(true);
         sub.setEllipsize(TextUtils.TruncateAt.END);
@@ -604,7 +636,7 @@ public class MainActivity extends Activity {
         lp.topMargin = dp(5);
         row.setLayoutParams(lp);
 
-        playReplayBtn = makeSmallButton("▶ Play", "#242D3A", Color.parseColor("#00E5FF"));
+        playReplayBtn = makeSmallButton("▶ Play", cBtnBg(), Color.parseColor(cAccent()));
         LinearLayout.LayoutParams pbLp = (LinearLayout.LayoutParams) playReplayBtn.getLayoutParams();
         pbLp.leftMargin = 0;
         playReplayBtn.setOnClickListener(v -> toggleReplay());
@@ -634,7 +666,7 @@ public class MainActivity extends Activity {
 
         replayReadoutText = new TextView(this);
         replayReadoutText.setText("0 km/h");
-        replayReadoutText.setTextColor(Color.parseColor("#A5AEBD"));
+        replayReadoutText.setTextColor(cMuted());
         replayReadoutText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         row.addView(replayReadoutText);
         return row;
@@ -689,8 +721,8 @@ public class MainActivity extends Activity {
     private void updateFilterButtonStyles() {
         for (Map.Entry<DateFilter, Button> entry : filterButtons.entrySet()) {
             boolean selected = entry.getKey() == activeFilter;
-            entry.getValue().setBackground(makeRoundedBg(selected ? "#00E5FF" : "#10141C", 6));
-            entry.getValue().setTextColor(selected ? Color.parseColor("#0B0D10") : Color.parseColor("#8A93A2"));
+            entry.getValue().setBackground(makeRoundedBg(selected ? cAccent() : cSubCard(), 6));
+            entry.getValue().setTextColor(selected ? cAccentText() : cMuted());
         }
     }
 
@@ -1017,8 +1049,8 @@ public class MainActivity extends Activity {
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(dp(10), dp(8), dp(10), dp(8));
             card.setBackground(makeBorderedBg(
-                    isSelected ? "#1D2634" : "#11161E",
-                    isSelected ? "#00E5FF" : "#25303E", 8));
+                    isSelected ? (isDarkMode ? "#1D2634" : "#E0F2FE") : cSubCard(),
+                    isSelected ? cAccent() : cBorder(), 8));
             LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             rLp.bottomMargin = dp(7);
@@ -1030,7 +1062,7 @@ public class MainActivity extends Activity {
 
             TextView t1 = new TextView(this);
             t1.setText(trip.displayTitle());
-            t1.setTextColor(Color.WHITE);
+            t1.setTextColor(cText());
             t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             t1.setTypeface(Typeface.DEFAULT_BOLD);
             t1.setSingleLine(true);
@@ -1040,7 +1072,7 @@ public class MainActivity extends Activity {
 
             TextView d1 = new TextView(this);
             d1.setText(String.format(Locale.US, "%.1f km", trip.distanceKm));
-            d1.setTextColor(Color.parseColor("#00E5FF"));
+            d1.setTextColor(Color.parseColor(cAccent()));
             d1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             d1.setTypeface(Typeface.DEFAULT_BOLD);
             row1.addView(d1);
@@ -1057,14 +1089,14 @@ public class MainActivity extends Activity {
             TextView t2 = new TextView(this);
             t2.setText(String.format(Locale.US, "%s • Avg %.0f km/h",
                     TripParser.formatDuration(trip.durationMs), trip.avgMovingSpeedKmh));
-            t2.setTextColor(Color.parseColor("#8A93A2"));
+            t2.setTextColor(cMuted());
             t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             t2.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             row2.addView(t2);
 
             TextView c2 = new TextView(this);
             c2.setText(String.format(Locale.US, "₹%.0f", tripCost));
-            c2.setTextColor(Color.parseColor("#69F0AE"));
+            c2.setTextColor(Color.parseColor(isDarkMode ? "#69F0AE" : "#16A34A"));
             c2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             c2.setTypeface(Typeface.DEFAULT_BOLD);
             row2.addView(c2);
@@ -1151,7 +1183,7 @@ public class MainActivity extends Activity {
     private TextView makeLabel(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
-        tv.setTextColor(Color.parseColor("#A5AEBD"));
+        tv.setTextColor(cMuted());
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         return tv;
     }
@@ -1178,14 +1210,14 @@ public class MainActivity extends Activity {
     private EditText makeNumericInput(String initial) {
         EditText et = new EditText(this);
         et.setText(initial);
-        et.setTextColor(Color.WHITE);
+        et.setTextColor(cText());
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         et.setSingleLine(true);
         et.setGravity(Gravity.CENTER);
         et.setSelectAllOnFocus(true);
         et.setPadding(dp(8), dp(4), dp(8), dp(4));
-        et.setBackground(makeBorderedBg("#11161E", "#25303E", 6));
+        et.setBackground(makeBorderedBg(cSubCard(), cBorder(), 6));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(62), ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.leftMargin = dp(6);
         et.setLayoutParams(lp);
@@ -1195,7 +1227,7 @@ public class MainActivity extends Activity {
     private TextView makeSectionHeader(String label) {
         TextView hdr = new TextView(this);
         hdr.setText(label);
-        hdr.setTextColor(Color.parseColor("#8A93A2"));
+        hdr.setTextColor(cMuted());
         hdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
         return hdr;
@@ -1205,7 +1237,7 @@ public class MainActivity extends Activity {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(11), dp(9), dp(11), dp(9));
-        card.setBackground(makeBorderedBg("#171D26", "#25303E", 10));
+        card.setBackground(makeBorderedBg(cCard(), cBorder(), 10));
         return card;
     }
 

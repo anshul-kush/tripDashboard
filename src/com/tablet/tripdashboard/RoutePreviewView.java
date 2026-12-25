@@ -25,6 +25,7 @@ public class RoutePreviewView extends View {
     private float[] latLon = null;
     private float[] speedsKmh = null;
     private int scrubIndex = -1;
+    private boolean darkMode = true;
 
     public RoutePreviewView(Context context) {
         super(context);
@@ -52,6 +53,15 @@ public class RoutePreviewView extends View {
         textPaint.setColor(Color.parseColor("#8A93A2"));
         textPaint.setTextSize(28f);
         textPaint.setTextAlign(Paint.Align.CENTER);
+    }
+
+    public void setDarkMode(boolean dark) {
+        this.darkMode = dark;
+        bgPaint.setColor(Color.parseColor(dark ? "#12161D" : "#EEF2F7"));
+        textPaint.setColor(Color.parseColor(dark ? "#8A93A2" : "#475569"));
+        pinRingPaint.setColor(dark ? Color.WHITE : Color.parseColor("#0F172A"));
+        scrubOuterPaint.setColor(dark ? Color.WHITE : Color.parseColor("#0F172A"));
+        invalidate();
     }
 
     public void setRoute(float[] latLon, float[] speedsKmh) {
