@@ -16,6 +16,7 @@ import org.json.JSONObject;
 public final class TripCache {
 
     private static final String CACHE_FILE = "trip_cache.json";
+    public static final int PARSER_VERSION = 3;
 
     private TripCache() {
     }
@@ -24,6 +25,7 @@ public final class TripCache {
         if (summary == null) return;
         try {
             JSONObject root = new JSONObject();
+            root.put("parserVersion", PARSER_VERSION);
             root.put("sourceFolder", summary.sourceFolder != null ? summary.sourceFolder : "");
             root.put("totalDistanceKm", summary.totalDistanceKm);
             root.put("totalDurationMs", summary.totalDurationMs);
@@ -43,6 +45,9 @@ public final class TripCache {
                 o.put("startEpochMs", t.startEpochMs);
                 o.put("endEpochMs", t.endEpochMs);
                 o.put("distanceKm", t.distanceKm);
+                o.put("cityKm", t.cityKm);
+                o.put("cruisingKm", t.cruisingKm);
+                o.put("fastKm", t.fastKm);
                 o.put("durationMs", t.durationMs);
                 o.put("movingTimeMs", t.movingTimeMs);
                 o.put("stoppedTimeMs", t.stoppedTimeMs);
@@ -54,6 +59,10 @@ public final class TripCache {
                 o.put("avgMovingSpeedKmh", t.avgMovingSpeedKmh);
                 o.put("stopCount", t.stopCount);
                 o.put("longestStopMs", t.longestStopMs);
+                o.put("harshBrakeCount", t.harshBrakeCount);
+                o.put("rapidAccelCount", t.rapidAccelCount);
+                o.put("sharpTurnCount", t.sharpTurnCount);
+                o.put("ecoScore", t.ecoScore);
                 o.put("minAltitudeM", t.minAltitudeM);
                 o.put("maxAltitudeM", t.maxAltitudeM);
                 o.put("elevationGainM", t.elevationGainM);
@@ -64,6 +73,8 @@ public final class TripCache {
                 o.put("startLon", t.startLon);
                 o.put("endLat", t.endLat);
                 o.put("endLon", t.endLon);
+                o.put("startPlace", t.startPlace != null ? t.startPlace : "");
+                o.put("endPlace", t.endPlace != null ? t.endPlace : "");
                 o.put("mileageKmpl", t.mileageKmpl);
                 o.put("dieselPriceInr", t.dieselPriceInr);
 
@@ -108,6 +119,7 @@ public final class TripCache {
             }
             JSONObject root = new JSONObject(sb.toString());
             TripParser.DashboardSummary summary = new TripParser.DashboardSummary();
+            summary.parserVersion = root.optInt("parserVersion", 1);
             summary.sourceFolder = root.optString("sourceFolder", "");
             summary.totalDistanceKm = root.optDouble("totalDistanceKm", 0.0);
             summary.totalDurationMs = root.optLong("totalDurationMs", 0L);
@@ -129,6 +141,9 @@ public final class TripCache {
                     t.startEpochMs = o.optLong("startEpochMs", 0L);
                     t.endEpochMs = o.optLong("endEpochMs", 0L);
                     t.distanceKm = o.optDouble("distanceKm", 0.0);
+                    t.cityKm = o.optDouble("cityKm", 0.0);
+                    t.cruisingKm = o.optDouble("cruisingKm", 0.0);
+                    t.fastKm = o.optDouble("fastKm", 0.0);
                     t.durationMs = o.optLong("durationMs", 0L);
                     t.movingTimeMs = o.optLong("movingTimeMs", 0L);
                     t.stoppedTimeMs = o.optLong("stoppedTimeMs", 0L);
@@ -140,6 +155,10 @@ public final class TripCache {
                     t.avgMovingSpeedKmh = o.optDouble("avgMovingSpeedKmh", 0.0);
                     t.stopCount = o.optInt("stopCount", 0);
                     t.longestStopMs = o.optLong("longestStopMs", 0L);
+                    t.harshBrakeCount = o.optInt("harshBrakeCount", 0);
+                    t.rapidAccelCount = o.optInt("rapidAccelCount", 0);
+                    t.sharpTurnCount = o.optInt("sharpTurnCount", 0);
+                    t.ecoScore = o.optInt("ecoScore", 0);
                     t.minAltitudeM = o.optDouble("minAltitudeM", 0.0);
                     t.maxAltitudeM = o.optDouble("maxAltitudeM", 0.0);
                     t.elevationGainM = o.optDouble("elevationGainM", 0.0);
@@ -150,6 +169,8 @@ public final class TripCache {
                     t.startLon = o.optDouble("startLon", 0.0);
                     t.endLat = o.optDouble("endLat", 0.0);
                     t.endLon = o.optDouble("endLon", 0.0);
+                    t.startPlace = o.optString("startPlace", "");
+                    t.endPlace = o.optString("endPlace", "");
                     t.mileageKmpl = o.optDouble("mileageKmpl", 22.0);
                     t.dieselPriceInr = o.optDouble("dieselPriceInr", 95.20);
 

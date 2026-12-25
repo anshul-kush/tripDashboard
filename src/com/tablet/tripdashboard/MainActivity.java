@@ -26,12 +26,14 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -65,13 +67,22 @@ public class MainActivity extends Activity {
         DateFilter(String label) { this.label = label; }
     }
 
+    private enum AppScreen {
+        CAR_STATS("Car Stats"), TRIPS("Trips");
+        final String label;
+        AppScreen(String label) { this.label = label; }
+    }
+
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ObdClient obdClient = new ObdClient();
 
     private SharedPreferences prefs;
     private Button analyzeBtn;
+    private Button obdBtn;
     private Button fuelChipBtn;
     private Button fetchPriceBtn;
+    private Button refreshLocBtn;
     private Button exportBtn;
     private LinearLayout fuelDrawer;
     private EditText mileageInput;
@@ -120,9 +131,24 @@ public class MainActivity extends Activity {
     };
 
     private final Map<DateFilter, Button> filterButtons = new HashMap<>();
+    private final Map<AppScreen, Button> screenButtons = new HashMap<>();
+    private LinearLayout carStatsPane;
+    private LinearLayout tripsBodyPane;
+
+    // Car Stats screen views
+    private TextView stDistVal, stDistSub, stSpdVal, stSpdSub, stTimeVal, stTimeSub, stCostVal, stCostSub;
+    private TextView stBadgeText, stStopsAvgText, stMixLegendText;
+    private LinearLayout stMixBarContainer, stTodContainer, stRecordsGrid;
+
+    // Auto-hidden OBD live panel on Car Stats
+    private LinearLayout obdPanel;
+    private TextView obdFuelVal, obdFuelSub, obdHealthVal, obdHealthSub, obdRpmVal, obdRpmSub, obdBoostVal, obdBoostSub;
+    private ObdClient.ObdSnapshot lastObdSnapshot = new ObdClient.ObdSnapshot();
+
     private TripParser.DashboardSummary lastSummary;
     private TripParser.TripStats selectedTrip;
     private DateFilter activeFilter = DateFilter.ALL;
+    private AppScreen activeScreen = AppScreen.CAR_STATS;
     private boolean suppressWatcher = false;
     private boolean isDarkMode = true;
 
@@ -139,6 +165,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         stopReplay();
+        obdClient.disconnect();
         executor.shutdownNow();
     }
 
@@ -146,10 +173,36 @@ public class MainActivity extends Activity {
         executor.execute(() -> {
             TripParser.DashboardSummary cached = TripCache.load(this);
             if (cached != null && !cached.trips.isEmpty()) {
+                if (cached.parserVersion < TripCache.PARSER_VERSION && hasStoragePermissions()) {
+                    Map<String, TripParser.TripStats> prevMeta = new HashMap<>();
+                    for (TripParser.TripStats t : cached.trips) {
+                        prevMeta.put(t.fileName, t);
+                    }
+                    File primaryDir = new File(Environment.getExternalStorageDirectory(), SHARED_FOLDER_NAME);
+                    File legacyDir = new File(Environment.getExternalStorageDirectory(),
+                            "Android/data/com.mendhak.gpslogger/files");
+                    TripParser.DashboardSummary reparsed = TripParser.parseDirectories(
+                            new HashMap<>(), getMileageKmpl(), getDieselPriceInr(), primaryDir, legacyDir);
+                    for (TripParser.TripStats t : reparsed.trips) {
+                        TripParser.TripStats old = prevMeta.get(t.fileName);
+                        if (old != null) {
+                            t.customName = old.customName;
+                            t.startPlace = old.startPlace;
+                            t.endPlace = old.endPlace;
+                            if (old.mileageKmpl > 0) t.mileageKmpl = old.mileageKmpl;
+                            if (old.dieselPriceInr > 0) t.dieselPriceInr = old.dieselPriceInr;
+                        }
+                    }
+                    if (!reparsed.trips.isEmpty()) {
+                        TripCache.save(this, reparsed);
+                        cached = reparsed;
+                    }
+                }
+                final TripParser.DashboardSummary finalCached = cached;
                 mainHandler.post(() -> {
-                    lastSummary = cached;
-                    selectedTrip = cached.trips.get(0);
-                    statusText.setText(String.format(Locale.US, "%d saved trips", cached.trips.size()));
+                    lastSummary = finalCached;
+                    selectedTrip = finalCached.trips.get(0);
+                    statusText.setText(String.format(Locale.US, "%d saved trips", finalCached.trips.size()));
                     refreshCostDisplay();
                 });
             }
@@ -212,6 +265,36 @@ public class MainActivity extends Activity {
         titleCol.addView(statusText);
         topBar.addView(titleCol);
 
+        // Screen Switcher Pill: Car Stats | Trips
+        LinearLayout screenPill = new LinearLayout(this);
+        screenPill.setOrientation(LinearLayout.HORIZONTAL);
+        screenPill.setPadding(dp(3), dp(3), dp(3), dp(3));
+        screenPill.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        spLp.rightMargin = dp(8);
+        screenPill.setLayoutParams(spLp);
+        screenButtons.clear();
+        for (AppScreen scr : AppScreen.values()) {
+            Button b = new Button(this);
+            b.setText(scr.label);
+            b.setAllCaps(false);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setPadding(dp(10), dp(4), dp(10), dp(4));
+            b.setMinimumHeight(0);
+            b.setMinHeight(0);
+            b.setMinimumWidth(0);
+            b.setMinWidth(0);
+            b.setOnClickListener(v -> {
+                activeScreen = scr;
+                updateScreenButtonStyles();
+            });
+            screenButtons.put(scr, b);
+            screenPill.addView(b);
+        }
+        topBar.addView(screenPill);
+
         // Segmented Date Filter Pill
         LinearLayout filterPill = new LinearLayout(this);
         filterPill.setOrientation(LinearLayout.HORIZONTAL);
@@ -248,6 +331,15 @@ public class MainActivity extends Activity {
         themeBtn.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
         themeBtn.setOnClickListener(v -> toggleDarkMode());
         topBar.addView(themeBtn);
+
+        obdBtn = makeSmallButton(lastObdSnapshot.connected ? "OBD • Live" : "OBD",
+                lastObdSnapshot.connected ? (isDarkMode ? "#132921" : "#DCFCE7") : cSubCard(),
+                lastObdSnapshot.connected ? Color.parseColor(isDarkMode ? "#69F0AE" : "#16A34A") : cText());
+        obdBtn.setBackground(makeBorderedBg(
+                lastObdSnapshot.connected ? (isDarkMode ? "#132921" : "#DCFCE7") : cSubCard(),
+                lastObdSnapshot.connected ? (isDarkMode ? "#69F0AE" : "#16A34A") : cBorder(), 8));
+        obdBtn.setOnClickListener(v -> toggleObdConnection());
+        topBar.addView(obdBtn);
 
         fuelChipBtn = makeSmallButton(formatFuelChip(), cSubCard(), cText());
         fuelChipBtn.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
@@ -311,6 +403,10 @@ public class MainActivity extends Activity {
         exportBtn.setOnClickListener(v -> exportSummaryCsv());
         fuelDrawer.addView(exportBtn);
 
+        refreshLocBtn = makeSmallButton("Refresh Location", cBtnBg(), cText());
+        refreshLocBtn.setOnClickListener(v -> onRefreshLocationClicked());
+        fuelDrawer.addView(refreshLocBtn);
+
         TextWatcher fuelWatcher = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -327,8 +423,13 @@ public class MainActivity extends Activity {
 
         root.addView(fuelDrawer);
 
-        // 2. MAIN MASTER-DETAIL BODY
+        // 2A. CAR STATS HOME SCREEN
+        carStatsPane = buildCarStatsPane(wideLandscape);
+        root.addView(carStatsPane);
+
+        // 2B. TRIPS MASTER-DETAIL BODY
         LinearLayout body = new LinearLayout(this);
+        tripsBodyPane = body;
         body.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
@@ -497,7 +598,7 @@ public class MainActivity extends Activity {
 
         TextView[] gStp = addGridTile(gridRow2, "Stops (≥15s)", "0", "Max 0s", false);
         gridStopsVal = gStp[0]; gridMaxStopSub = gStp[1];
-        TextView[] gAlt = addGridTile(gridRow2, "Elevation / GPS", "0 m", "Acc 0m • 0 sat", true);
+        TextView[] gAlt = addGridTile(gridRow2, "Eco Score", "0 / 100", "B:0 A:0 T:0", true);
         gridAltVal = gAlt[0]; gridGpsSub = gAlt[1];
         metricsCol.addView(gridRow2);
 
@@ -559,7 +660,214 @@ public class MainActivity extends Activity {
         body.addView(detailWorkspace);
 
         root.addView(body);
+        updateScreenButtonStyles();
         setContentView(root);
+    }
+
+    private void updateScreenButtonStyles() {
+        for (Map.Entry<AppScreen, Button> entry : screenButtons.entrySet()) {
+            boolean selected = entry.getKey() == activeScreen;
+            entry.getValue().setBackground(makeRoundedBg(selected ? cAccent() : cSubCard(), 6));
+            entry.getValue().setTextColor(selected ? cAccentText() : cMuted());
+        }
+        if (carStatsPane != null) {
+            carStatsPane.setVisibility(activeScreen == AppScreen.CAR_STATS ? View.VISIBLE : View.GONE);
+        }
+        if (tripsBodyPane != null) {
+            tripsBodyPane.setVisibility(activeScreen == AppScreen.TRIPS ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private LinearLayout buildCarStatsPane(boolean wideLandscape) {
+        LinearLayout pane = new LinearLayout(this);
+        pane.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        pLp.topMargin = dp(8);
+        pane.setLayoutParams(pLp);
+
+        // Top 4 Car KPI Cards
+        LinearLayout kpiRow = new LinearLayout(this);
+        kpiRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView[] d = addGridTile(kpiRow, "Total Distance", "0.0 km", "0 trips", false);
+        stDistVal = d[0]; stDistSub = d[1];
+        stDistVal.setTextColor(Color.parseColor(cAccent()));
+        stDistVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+
+        TextView[] s = addGridTile(kpiRow, "Car Avg Speed", "0.0 km/h", "Top 0 km/h", true);
+        stSpdVal = s[0]; stSpdSub = s[1];
+        stSpdVal.setTextColor(Color.parseColor(isDarkMode ? "#FFD740" : "#D97706"));
+        stSpdVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+
+        TextView[] t = addGridTile(kpiRow, "Time Behind Wheel", "0m", "Idle 0m", true);
+        stTimeVal = t[0]; stTimeSub = t[1];
+        stTimeVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+
+        TextView[] c = addGridTile(kpiRow, "Total Fuel & Cost", "₹0", "0.00 L", true);
+        stCostVal = c[0]; stCostSub = c[1];
+        stCostVal.setTextColor(Color.parseColor(isDarkMode ? "#69F0AE" : "#16A34A"));
+        stCostVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+
+        for (int i = 0; i < kpiRow.getChildCount(); i++) {
+            View child = kpiRow.getChildAt(i);
+            child.setBackground(makeBorderedBg(cCard(), cBorder(), 10));
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) child.getLayoutParams();
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        }
+        pane.addView(kpiRow);
+
+        // Auto-hidden Live OBD Strip (visible ONLY when OBDII is connected)
+        obdPanel = new LinearLayout(this);
+        obdPanel.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams opLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        opLp.topMargin = dp(8);
+        obdPanel.setLayoutParams(opLp);
+
+        TextView[] o1 = addGridTile(obdPanel, "True Fuel (OBD)", "-- km/L", "Idle 0.00 L", false);
+        obdFuelVal = o1[0]; obdFuelSub = o1[1];
+        obdFuelVal.setTextColor(Color.parseColor(isDarkMode ? "#69F0AE" : "#16A34A"));
+
+        TextView[] o2 = addGridTile(obdPanel, "Battery & Coolant", "-- V", "Coolant --°C", true);
+        obdHealthVal = o2[0]; obdHealthSub = o2[1];
+
+        TextView[] o3 = addGridTile(obdPanel, "RPM & Eco Zone", "0 RPM", "Max 0 • Eco 0%", true);
+        obdRpmVal = o3[0]; obdRpmSub = o3[1];
+
+        TextView[] o4 = addGridTile(obdPanel, "Turbo Boost & Load", "0 kPa", "Load 0% • Peak 0", true);
+        obdBoostVal = o4[0]; obdBoostSub = o4[1];
+
+        for (int i = 0; i < obdPanel.getChildCount(); i++) {
+            View child = obdPanel.getChildAt(i);
+            child.setBackground(makeBorderedBg(cCard(), cBorder(), 10));
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) child.getLayoutParams();
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        }
+        obdPanel.setVisibility(lastObdSnapshot.connected ? View.VISIBLE : View.GONE);
+        pane.addView(obdPanel);
+
+        // Bottom 2 Columns: Driving Habits (Left) + Personal Records 2x3 (Right)
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(wideLandscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        brLp.topMargin = dp(8);
+        bottomRow.setLayoutParams(brLp);
+
+        // Left: Driving Habits
+        LinearLayout habitsCard = makeCard();
+        LinearLayout.LayoutParams hcLp = new LinearLayout.LayoutParams(
+                wideLandscape ? 0 : ViewGroup.LayoutParams.MATCH_PARENT,
+                wideLandscape ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT,
+                wideLandscape ? 0.95f : 0f);
+        if (wideLandscape) hcLp.rightMargin = dp(8);
+        habitsCard.setLayoutParams(hcLp);
+
+        LinearLayout habitsHdr = new LinearLayout(this);
+        habitsHdr.setOrientation(LinearLayout.HORIZONTAL);
+        habitsHdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView hLbl = makeSectionHeader("DRIVING HABITS");
+        hLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        habitsHdr.addView(hLbl);
+
+        stBadgeText = new TextView(this);
+        stBadgeText.setText("No Data");
+        stBadgeText.setTextColor(Color.parseColor(cAccent()));
+        stBadgeText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        stBadgeText.setTypeface(Typeface.DEFAULT_BOLD);
+        stBadgeText.setPadding(dp(8), dp(3), dp(8), dp(3));
+        stBadgeText.setBackground(makeBorderedBg(cSubCard(), cBorder(), 10));
+        habitsHdr.addView(stBadgeText);
+        habitsCard.addView(habitsHdr);
+
+        LinearLayout mixBox = new LinearLayout(this);
+        mixBox.setOrientation(LinearLayout.VERTICAL);
+        mixBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+        mixBox.setBackground(makeBorderedBg(cSubCard(), cBorder(), 8));
+        LinearLayout.LayoutParams mbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mbLp.topMargin = dp(8);
+        mixBox.setLayoutParams(mbLp);
+
+        LinearLayout mixTop = new LinearLayout(this);
+        mixTop.setOrientation(LinearLayout.HORIZONTAL);
+        TextView mixTitle = makeLabel("Overall Speed Mix");
+        mixTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mixTop.addView(mixTitle);
+
+        stStopsAvgText = new TextView(this);
+        stStopsAvgText.setText("0.0 stops/trip");
+        stStopsAvgText.setTextColor(cText());
+        stStopsAvgText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        stStopsAvgText.setTypeface(Typeface.DEFAULT_BOLD);
+        mixTop.addView(stStopsAvgText);
+        mixBox.addView(mixTop);
+
+        stMixBarContainer = new LinearLayout(this);
+        stMixBarContainer.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams smbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(9));
+        smbLp.topMargin = dp(6);
+        stMixBarContainer.setLayoutParams(smbLp);
+        stMixBarContainer.setBackground(makeRoundedBg(cBtnBg(), 4));
+        mixBox.addView(stMixBarContainer);
+
+        stMixLegendText = new TextView(this);
+        stMixLegendText.setText("Idle 0% • City 0% • Cruise 0% • 80+ 0%");
+        stMixLegendText.setTextColor(cMuted());
+        stMixLegendText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        LinearLayout.LayoutParams smlLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        smlLp.topMargin = dp(5);
+        stMixLegendText.setLayoutParams(smlLp);
+        mixBox.addView(stMixLegendText);
+        habitsCard.addView(mixBox);
+
+        TextView todTitle = makeLabel("When You Drive Most");
+        LinearLayout.LayoutParams ttLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ttLp.topMargin = dp(10);
+        todTitle.setLayoutParams(ttLp);
+        habitsCard.addView(todTitle);
+
+        stTodContainer = new LinearLayout(this);
+        stTodContainer.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        tcLp.topMargin = dp(6);
+        stTodContainer.setLayoutParams(tcLp);
+        habitsCard.addView(stTodContainer);
+
+        bottomRow.addView(habitsCard);
+
+        // Right: Personal Records 2x3 Grid
+        LinearLayout recordsCard = makeCard();
+        recordsCard.setLayoutParams(new LinearLayout.LayoutParams(
+                wideLandscape ? 0 : ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                1.25f));
+
+        LinearLayout recHdr = new LinearLayout(this);
+        recHdr.setOrientation(LinearLayout.HORIZONTAL);
+        TextView recLbl = makeSectionHeader("PERSONAL RECORDS & EXTREMES");
+        recLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        recHdr.addView(recLbl);
+        TextView recHint = makeLabel("Tap card → inspect trip");
+        recHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        recHdr.addView(recHint);
+        recordsCard.addView(recHdr);
+
+        stRecordsGrid = new LinearLayout(this);
+        stRecordsGrid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams rgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        rgLp.topMargin = dp(8);
+        stRecordsGrid.setLayoutParams(rgLp);
+        recordsCard.addView(stRecordsGrid);
+
+        bottomRow.addView(recordsCard);
+        pane.addView(bottomRow);
+        return pane;
     }
 
     private TextView addHeroTile(LinearLayout parent, String label, String initial, String accentHex, boolean leftMargin) {
@@ -867,6 +1175,135 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void toggleObdConnection() {
+        if (obdClient.isRunning()) {
+            obdClient.disconnect();
+            lastObdSnapshot.connected = false;
+            updateObdUi();
+            statusText.setText("OBD disconnected");
+            return;
+        }
+        obdClient.connect(new ObdClient.Listener() {
+            @Override
+            public void onObdUpdate(ObdClient.ObdSnapshot snapshot) {
+                mainHandler.post(() -> {
+                    lastObdSnapshot = snapshot;
+                    updateObdUi();
+                });
+            }
+
+            @Override
+            public void onObdStatus(String status, boolean connected) {
+                mainHandler.post(() -> {
+                    statusText.setText(status);
+                    lastObdSnapshot.connected = connected;
+                    updateObdUi();
+                });
+            }
+        });
+    }
+
+    private void updateObdUi() {
+        boolean conn = lastObdSnapshot != null && lastObdSnapshot.connected;
+        if (obdBtn != null) {
+            obdBtn.setText(conn ? "OBD • Live" : "OBD");
+            obdBtn.setTextColor(conn ? Color.parseColor(isDarkMode ? "#69F0AE" : "#16A34A") : cText());
+            obdBtn.setBackground(makeBorderedBg(
+                    conn ? (isDarkMode ? "#132921" : "#DCFCE7") : cSubCard(),
+                    conn ? (isDarkMode ? "#69F0AE" : "#16A34A") : cBorder(), 8));
+        }
+        if (obdPanel == null) return;
+        obdPanel.setVisibility(conn ? View.VISIBLE : View.GONE);
+        if (!conn) return;
+
+        ObdClient.ObdSnapshot s = lastObdSnapshot;
+        double idleCost = s.idleFuelL * getDieselPriceInr();
+        obdFuelVal.setText(s.sessionAvgKmpl > 0
+                ? String.format(Locale.US, "%.1f km/L", s.sessionAvgKmpl)
+                : (s.instantKmpl > 0 ? String.format(Locale.US, "%.1f km/L", s.instantKmpl) : "-- km/L"));
+        obdFuelSub.setText(String.format(Locale.US, "Idle %.2f L (₹%.0f)", s.idleFuelL, idleCost));
+
+        String voltWarn = (s.batteryVolts > 0 && s.batteryVolts < 12.2) ? " (Low)" : "";
+        String coolWarn = s.coolantC > 100 ? " (Hot!)" : "";
+        obdHealthVal.setText(s.batteryVolts > 0 ? String.format(Locale.US, "%.1f V%s", s.batteryVolts, voltWarn) : "-- V");
+        obdHealthSub.setText(String.format(Locale.US, "Coolant %d°C%s", s.coolantC, coolWarn));
+
+        obdRpmVal.setText(String.format(Locale.US, "%d RPM", s.rpm));
+        obdRpmSub.setText(String.format(Locale.US, "Max %d • Eco %d%%", s.maxRpm, s.ecoRpmPct));
+
+        obdBoostVal.setText(String.format(Locale.US, "%d kPa", s.boostKpa));
+        obdBoostSub.setText(String.format(Locale.US, "Load %d%% • Peak %d", s.engineLoadPct, s.peakBoostKpa));
+    }
+
+    private void onRefreshLocationClicked() {
+        if (lastSummary == null || lastSummary.trips.isEmpty()) {
+            statusText.setText("No trips to refresh — analyze trips first");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Refresh Location Names")
+                .setMessage("Choose which trips to resolve via Geocoder (existing names are kept if offline):")
+                .setNeutralButton("Cancel", null)
+                .setNegativeButton("Refresh All", (d, w) -> startLocationRefresh(true))
+                .setPositiveButton("Missing Only", (d, w) -> startLocationRefresh(false))
+                .show();
+    }
+
+    private void startLocationRefresh(boolean forceAll) {
+        if (lastSummary == null || lastSummary.trips.isEmpty()) return;
+        final int total = lastSummary.trips.size();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(14), dp(20), dp(12));
+
+        TextView msgTv = new TextView(this);
+        msgTv.setText(String.format(Locale.US, "Checking 0 / %d trips...", total));
+        msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        box.addView(msgTv);
+
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(total);
+        bar.setProgress(0);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.topMargin = dp(10);
+        bar.setLayoutParams(bLp);
+        box.addView(bar);
+
+        AlertDialog progressDialog = new AlertDialog.Builder(this)
+                .setTitle(forceAll ? "Refreshing All Locations" : "Updating Missing Locations")
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        progressDialog.show();
+        refreshLocBtn.setEnabled(false);
+
+        executor.execute(() -> {
+            int updated = LocationResolver.refreshPlaces(this, lastSummary.trips, forceAll,
+                    (current, count, updatedSoFar) -> mainHandler.post(() -> {
+                        bar.setProgress(current);
+                        msgTv.setText(String.format(Locale.US,
+                                "Processed %d / %d trips (%d updated)...", current, count, updatedSoFar));
+                    }));
+            if (updated > 0) {
+                TripCache.save(this, lastSummary);
+            }
+            mainHandler.post(() -> {
+                if (progressDialog.isShowing()) {
+                    progressDialog.dismiss();
+                }
+                refreshLocBtn.setEnabled(true);
+                if (updated > 0) {
+                    statusText.setText(String.format(Locale.US, "Updated locations for %d trip(s)", updated));
+                    refreshCostDisplay();
+                } else {
+                    statusText.setText("No locations updated (all set or offline)");
+                }
+            });
+        });
+    }
+
     private void exportSummaryCsv() {
         List<TripParser.TripStats> trips = getFilteredTrips();
         if (trips.isEmpty()) {
@@ -987,6 +1424,7 @@ public class MainActivity extends Activity {
             long t0 = System.currentTimeMillis();
             TripParser.DashboardSummary summary = TripParser.parseDirectories(
                     cachedByKey, mileageForNewTrips, dieselForNewTrips, primaryDir, legacyDir);
+            LocationResolver.populateMissingPlaces(this, summary.trips);
             TripCache.save(this, summary);
             long elapsedMs = System.currentTimeMillis() - t0;
             mainHandler.post(() -> renderSummary(summary, elapsedMs));
@@ -1022,6 +1460,7 @@ public class MainActivity extends Activity {
             routePreviewView.setRoute(null, null);
             detailTitleText.setText("No trips in " + activeFilter.label);
             detailSubText.setText("Try selecting All or tap Analyze Trips");
+            refreshCarStatsDisplay(filtered);
             return;
         }
 
@@ -1037,6 +1476,7 @@ public class MainActivity extends Activity {
             totalCost += (t.distanceKm / m) * p;
         }
         statusText.setText(String.format(Locale.US, "%d trips • %.1f km • ₹%.0f", filtered.size(), totalDist, totalCost));
+        refreshCarStatsDisplay(filtered);
 
         tripListContainer.removeAllViews();
         for (TripParser.TripStats trip : filtered) {
@@ -1112,6 +1552,198 @@ public class MainActivity extends Activity {
         showTripDetail(selectedTrip);
     }
 
+    private void refreshCarStatsDisplay(List<TripParser.TripStats> trips) {
+        if (stDistVal == null) return;
+        if (trips == null || trips.isEmpty()) {
+            stDistVal.setText("0.0 km");
+            stDistSub.setText("0 trips");
+            stSpdVal.setText("0.0 km/h");
+            stSpdSub.setText("Top 0 km/h");
+            stTimeVal.setText("0m");
+            stTimeSub.setText("Idle 0m");
+            stCostVal.setText("₹0");
+            stCostSub.setText("0.00 L");
+            stBadgeText.setText("No Data");
+            stStopsAvgText.setText("0.0 stops/trip");
+            stMixBarContainer.removeAllViews();
+            stMixLegendText.setText("Idle 0% • City 0% • Cruise 0% • 80+ 0%");
+            stTodContainer.removeAllViews();
+            stRecordsGrid.removeAllViews();
+            return;
+        }
+
+        double totalDist = 0, totalFuel = 0, totalCost = 0;
+        double totalCityKm = 0, totalCruiseKm = 0, totalFastKm = 0;
+        long totalMovMs = 0, totalIdleMs = 0;
+        long sumStopMs = 0, sumCityMs = 0, sumCruiseMs = 0, sumFastMs = 0;
+        int totalStops = 0, sumEco = 0;
+        int[] todCounts = new int[4]; // Morning, Afternoon, Evening, Night
+
+        TripParser.TripStats maxDistTrip = trips.get(0);
+        TripParser.TripStats maxDurTrip = trips.get(0);
+        TripParser.TripStats maxSpdTrip = trips.get(0);
+        TripParser.TripStats maxAvgTrip = trips.get(0);
+        TripParser.TripStats maxCostTrip = trips.get(0);
+        TripParser.TripStats maxStopTrip = trips.get(0);
+        double maxCostVal = -1;
+
+        ZoneId zone = ZoneId.systemDefault();
+        for (TripParser.TripStats t : trips) {
+            double m = t.mileageKmpl > 0 ? t.mileageKmpl : getMileageKmpl();
+            double p = t.dieselPriceInr > 0 ? t.dieselPriceInr : getDieselPriceInr();
+            double f = t.distanceKm / m;
+            double c = f * p;
+
+            totalDist += t.distanceKm;
+            totalCityKm += t.cityKm;
+            totalCruiseKm += t.cruisingKm;
+            totalFastKm += t.fastKm;
+            totalFuel += f;
+            totalCost += c;
+            totalMovMs += t.movingTimeMs;
+            totalIdleMs += t.stoppedTimeMs;
+            sumStopMs += t.stoppedTimeMs;
+            sumCityMs += t.cityTimeMs;
+            sumCruiseMs += t.cruisingTimeMs;
+            sumFastMs += t.fastTimeMs;
+            totalStops += t.stopCount;
+            sumEco += t.ecoScore;
+
+            int hr = Instant.ofEpochMilli(t.startEpochMs).atZone(zone).getHour();
+            if (hr >= 5 && hr < 12) todCounts[0]++;
+            else if (hr >= 12 && hr < 17) todCounts[1]++;
+            else if (hr >= 17 && hr < 21) todCounts[2]++;
+            else todCounts[3]++;
+
+            if (t.distanceKm > maxDistTrip.distanceKm) maxDistTrip = t;
+            if (t.durationMs > maxDurTrip.durationMs) maxDurTrip = t;
+            if (t.maxSpeedKmh > maxSpdTrip.maxSpeedKmh) maxSpdTrip = t;
+            if (t.avgMovingSpeedKmh > maxAvgTrip.avgMovingSpeedKmh) maxAvgTrip = t;
+            if (c > maxCostVal) { maxCostVal = c; maxCostTrip = t; }
+            if (t.longestStopMs > maxStopTrip.longestStopMs) maxStopTrip = t;
+        }
+
+        double avgDistPerTrip = totalDist / trips.size();
+        double carAvgSpeed = totalMovMs > 0 ? totalDist / (totalMovMs / 3600000.0) : 0.0;
+        double perKm = totalDist > 0 ? totalCost / totalDist : 0.0;
+
+        stDistVal.setText(String.format(Locale.US, "%.1f km", totalDist));
+        stDistSub.setText(String.format(Locale.US, "%d trips • Avg %.1f km", trips.size(), avgDistPerTrip));
+        stSpdVal.setText(String.format(Locale.US, "%.1f km/h", carAvgSpeed));
+        stSpdSub.setText(String.format(Locale.US, "Moving avg • Top %.0f", maxSpdTrip.maxSpeedKmh));
+        stTimeVal.setText(TripParser.formatDuration(totalMovMs));
+        stTimeSub.setText("Moving • Idle " + TripParser.formatDuration(totalIdleMs));
+        stCostVal.setText(String.format(Locale.US, "₹%.0f", totalCost));
+        stCostSub.setText(String.format(Locale.US, "%.2f L • ₹%.2f/km", totalFuel, perKm));
+
+        long totalBuckets = Math.max(1L, sumStopMs + sumCityMs + sumCruiseMs + sumFastMs);
+        int pctStop = (int) Math.round(sumStopMs * 100.0 / totalBuckets);
+        int pctCity = (int) Math.round(sumCityMs * 100.0 / totalBuckets);
+        int pctCruise = (int) Math.round(sumCruiseMs * 100.0 / totalBuckets);
+        int pctFast = (int) Math.round(sumFastMs * 100.0 / totalBuckets);
+
+        int avgEco = Math.round(sumEco / (float) trips.size());
+        if (pctFast + pctCruise >= 45) stBadgeText.setText("Highway Tourer • Eco " + avgEco);
+        else if (pctCity + pctStop >= 65) stBadgeText.setText("Urban Commuter • Eco " + avgEco);
+        else stBadgeText.setText("Balanced Cruiser • Eco " + avgEco);
+
+        stStopsAvgText.setText(String.format(Locale.US, "%.1f stops/trip", totalStops / (double) trips.size()));
+        stMixBarContainer.removeAllViews();
+        addBarSegment(stMixBarContainer, sumStopMs / (float) totalBuckets, "#FF5252");
+        addBarSegment(stMixBarContainer, sumCityMs / (float) totalBuckets, "#FFD740");
+        addBarSegment(stMixBarContainer, sumCruiseMs / (float) totalBuckets, "#00E5FF");
+        addBarSegment(stMixBarContainer, sumFastMs / (float) totalBuckets, "#69F0AE");
+        stMixLegendText.setText(String.format(Locale.US,
+                "Idle %d%% • City %.0fkm • Cruise %.0fkm • 80+ %.0fkm",
+                pctStop, totalCityKm, totalCruiseKm, totalFastKm));
+
+        stTodContainer.removeAllViews();
+        String[] todLabels = {"Morning (5a–12p)", "Afternoon (12p–5p)", "Evening (5p–9p)", "Night (9p–5a)"};
+        for (int i = 0; i < 4; i++) {
+            int pct = (int) Math.round(todCounts[i] * 100.0 / trips.size());
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rLp.bottomMargin = dp(6);
+            row.setLayoutParams(rLp);
+
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            TextView lbl = new TextView(this);
+            lbl.setText(todLabels[i]);
+            lbl.setTextColor(cText());
+            lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            lbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(lbl);
+
+            TextView cnt = new TextView(this);
+            cnt.setText(String.format(Locale.US, "%d (%d%%)", todCounts[i], pct));
+            cnt.setTextColor(cMuted());
+            cnt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            top.addView(cnt);
+            row.addView(top);
+
+            LinearLayout track = new LinearLayout(this);
+            track.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(5));
+            trLp.topMargin = dp(3);
+            track.setLayoutParams(trLp);
+            track.setBackground(makeRoundedBg(cBtnBg(), 3));
+            if (pct > 0) {
+                addBarSegment(track, pct / 100f, cAccent());
+                addBarSegment(track, (100 - pct) / 100f, isDarkMode ? "#11161E" : "#E2E8F0");
+            }
+            row.addView(track);
+            stTodContainer.addView(row);
+        }
+
+        stRecordsGrid.removeAllViews();
+        LinearLayout recRow1 = new LinearLayout(this);
+        recRow1.setOrientation(LinearLayout.HORIZONTAL);
+        recRow1.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        addRecordTile(recRow1, "Longest Distance", String.format(Locale.US, "%.1f km", maxDistTrip.distanceKm),
+                maxDistTrip.displayTitle(), cAccent(), maxDistTrip, false);
+        addRecordTile(recRow1, "Longest Drive", TripParser.formatDuration(maxDurTrip.durationMs),
+                maxDurTrip.displayTitle(), isDarkMode ? "#FFFFFF" : "#0F172A", maxDurTrip, true);
+        addRecordTile(recRow1, "Top Speed Ever", String.format(Locale.US, "%.0f km/h", maxSpdTrip.maxSpeedKmh),
+                maxSpdTrip.displayTitle(), "#FF5252", maxSpdTrip, true);
+        stRecordsGrid.addView(recRow1);
+
+        LinearLayout recRow2 = new LinearLayout(this);
+        recRow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rr2Lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        rr2Lp.topMargin = dp(8);
+        recRow2.setLayoutParams(rr2Lp);
+        addRecordTile(recRow2, "Fastest Avg Trip", String.format(Locale.US, "%.1f km/h", maxAvgTrip.avgMovingSpeedKmh),
+                maxAvgTrip.displayTitle(), isDarkMode ? "#FFD740" : "#D97706", maxAvgTrip, false);
+        addRecordTile(recRow2, "Highest Fuel Cost", String.format(Locale.US, "₹%.0f", maxCostVal),
+                maxCostTrip.displayTitle(), isDarkMode ? "#69F0AE" : "#16A34A", maxCostTrip, true);
+        addRecordTile(recRow2, "Longest Single Stop", TripParser.formatDuration(maxStopTrip.longestStopMs),
+                maxStopTrip.displayTitle(), isDarkMode ? "#FFFFFF" : "#0F172A", maxStopTrip, true);
+        stRecordsGrid.addView(recRow2);
+    }
+
+    private void addRecordTile(
+            LinearLayout parent,
+            String label,
+            String value,
+            String sub,
+            String accentHex,
+            TripParser.TripStats targetTrip,
+            boolean leftMargin) {
+        TextView[] tv = addGridTile(parent, label, value, sub, leftMargin);
+        tv[0].setTextColor(Color.parseColor(accentHex));
+        View card = parent.getChildAt(parent.getChildCount() - 1);
+        card.setOnClickListener(v -> {
+            selectedTrip = targetTrip;
+            activeScreen = AppScreen.TRIPS;
+            updateScreenButtonStyles();
+            refreshCostDisplay();
+        });
+    }
+
     private void populateDrivingBar(LinearLayout bar, TripParser.TripStats trip) {
         bar.removeAllViews();
         long total = Math.max(1L, trip.stoppedTimeMs + trip.cityTimeMs + trip.cruisingTimeMs + trip.fastTimeMs);
@@ -1137,7 +1769,10 @@ public class MainActivity extends Activity {
         double perKm = trip.distanceKm > 0 ? costInr / trip.distanceKm : 0.0;
 
         detailTitleText.setText(trip.displayTitle());
-        detailSubText.setText(String.format(Locale.US, "%s → %s • %d stops",
+        String placeInfo = (trip.startPlace != null && !trip.startPlace.isEmpty() && trip.endPlace != null && !trip.endPlace.isEmpty())
+                ? (trip.startPlace + " → " + trip.endPlace + " • ") : "";
+        detailSubText.setText(String.format(Locale.US, "%s%s → %s • %d stops",
+                placeInfo,
                 TripParser.formatTime(trip.startEpochMs),
                 TripParser.formatTime(trip.endEpochMs),
                 trip.stopCount));
@@ -1156,8 +1791,8 @@ public class MainActivity extends Activity {
         populateDrivingBar(drivingBarContainer, trip);
         mixPerKmText.setText(String.format(Locale.US, "₹%.2f/km", perKm));
         drivingLegendText.setText(String.format(Locale.US,
-                "Idle %d%% • City %d%% • Cruise %d%% • 80+ %d%%",
-                pctStop, pctCity, pctCruise, pctFast));
+                "Idle %d%% • City %.1fkm • Cruise %.1fkm • 80+ %.1fkm",
+                pctStop, trip.cityKm, trip.cruisingKm, trip.fastKm));
 
         gridMovVal.setText(TripParser.formatDuration(trip.movingTimeMs));
         gridIdleSub.setText("Idle " + TripParser.formatDuration(trip.stoppedTimeMs));
@@ -1165,10 +1800,9 @@ public class MainActivity extends Activity {
         gridRateSub.setText(String.format(Locale.US, "%.1f km/L @ ₹%.0f", m, p));
         gridStopsVal.setText(trip.stopCount + (trip.stopCount == 1 ? " stop" : " stops"));
         gridMaxStopSub.setText("Max " + TripParser.formatDuration(trip.longestStopMs));
-        gridAltVal.setText(trip.hasAltitude
-                ? String.format(Locale.US, "+%.0f m", trip.elevationGainM)
-                : trip.pointCount + " pts");
-        gridGpsSub.setText(String.format(Locale.US, "Acc %.1fm • %.0f sat", trip.avgAccuracyM, trip.avgSatellites));
+        gridAltVal.setText(String.format(Locale.US, "%d / 100", trip.ecoScore));
+        gridGpsSub.setText(String.format(Locale.US, "Brake %d • Accel %d • Turn %d",
+                trip.harshBrakeCount, trip.rapidAccelCount, trip.sharpTurnCount));
 
         routePreviewView.setRoute(trip.routeLatLon, trip.routeSpeedsKmh);
         if (replaySeekBar != null && trip.routeLatLon != null && trip.routeLatLon.length >= 2) {
