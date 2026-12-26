@@ -397,67 +397,68 @@ public final class TripParser {
                 } else if (dtMs > 0) {
                     double segDistM = haversineMeters(prev.lat, prev.lon, p.lat, p.lon);
                     double imp = (segDistM / (dtMs / 1000.0)) * 3.6;
-                    if (speedKmh < MOVING_THRESHOLD_KMH && segDistM < 3.0) {
-                        segDistM = 0.0; // Stationary drift guard
-                    }
-                    double segDistKm = (imp <= MAX_PLAUSIBLE_SPEED_KMH && warmupSkip == 0) ? (segDistM / 1000.0) : 0.0;
-                    stats.distanceKm += segDistKm;
 
-                    if (warmupSkip == 0 && (!p.hasAcc || p.acc <= MAX_ACCURACY_FOR_EVENTS_M) && speedKmh > stats.maxSpeedKmh) {
-                        stats.maxSpeedKmh = speedKmh;
-                    }
-
-                    if (speedKmh >= MOVING_THRESHOLD_KMH) {
-                        stats.movingTimeMs += dtMs;
-                        if (speedKmh < 40.0) {
-                            stats.cityTimeMs += dtMs;
-                            stats.cityKm += segDistKm;
-                        } else if (speedKmh < 80.0) {
-                            stats.cruisingTimeMs += dtMs;
-                            stats.cruisingKm += segDistKm;
-                        } else {
-                            stats.fastTimeMs += dtMs;
-                            stats.fastKm += segDistKm;
-                        }
-                        if (inStop && currentStopMs >= MIN_STOP_DURATION_MS) {
-                            stats.stopCount++;
-                            if (currentStopMs > stats.longestStopMs) stats.longestStopMs = currentStopMs;
-                        }
-                        inStop = false;
-                        currentStopMs = 0L;
-                    } else {
+                    // If gap > 30s at nearly the same location (<50m), car was stopped (e.g. traffic light ignition off)
+                    if (dtMs > WARMUP_GAP_MS && segDistM < 50.0) {
                         stats.stoppedTimeMs += dtMs;
                         inStop = true;
                         currentStopMs += dtMs;
-                    }
-
-                    // Harsh Braking, Rapid Acceleration & Sharp Cornering (1-4s dt, accurate fixes, 2-sample confirm + cooldown)
-                    if (warmupSkip == 0 && dtMs >= 1000L && dtMs <= 4000L && (!p.hasAcc || p.acc <= MAX_ACCURACY_FOR_EVENTS_M)) {
-                        double dtSec = dtMs / 1000.0;
-                        double accelMs2 = ((speedKmh - smoothSpeeds[i - 1]) / 3.6) / dtSec;
-                        boolean isBrake = accelMs2 <= -3.0;
-                        boolean isAccel = accelMs2 >= 2.5;
-                        if (isBrake && prevWasBrake && (lastBrakeTs < 0 || (p.ts - lastBrakeTs) >= EVENT_COOLDOWN_MS)) {
-                            stats.harshBrakeCount++;
-                            lastBrakeTs = p.ts;
+                    } else {
+                        if (speedKmh < MOVING_THRESHOLD_KMH) {
+                            segDistM = 0.0; // Never accumulate distance while stationary
                         }
-                        if (isAccel && prevWasAccel && (lastAccelTs < 0 || (p.ts - lastAccelTs) >= EVENT_COOLDOWN_MS)) {
-                            stats.rapidAccelCount++;
-                            lastAccelTs = p.ts;
-                        }
-                        prevWasBrake = isBrake;
-                        prevWasAccel = isAccel;
+                        double segDistKm = (imp <= MAX_PLAUSIBLE_SPEED_KMH && warmupSkip == 0) ? (segDistM / 1000.0) : 0.0;
+                        stats.distanceKm += segDistKm;
 
-                        if (speedKmh >= 25.0 && p.hasBearing && prev.hasBearing && dtMs <= 3000L) {
-                            double dBrg = Math.abs(((p.bearing - prev.bearing + 540.0) % 360.0) - 180.0);
-                            if (dBrg >= 45.0 && (lastTurnTs < 0 || (p.ts - lastTurnTs) >= TURN_COOLDOWN_MS)) {
-                                stats.sharpTurnCount++;
-                                lastTurnTs = p.ts;
+                        if (warmupSkip == 0 && (!p.hasAcc || p.acc <= MAX_ACCURACY_FOR_EVENTS_M) && speedKmh > stats.maxSpeedKmh) {
+                            stats.maxSpeedKmh = speedKmh;
+                        }
+
+                        if (speedKmh >= MOVING_THRESHOLD_KMH) {
+                            stats.movingTimeMs += dtMs;
+                            if (speedKmh < 40.0) {
+                                stats.cityTimeMs += dtMs;
+                                stats.cityKm += segDistKm;
+                            } else if (speedKmh < 80.0) {
+                                stats.cruisingTimeMs += dtMs;
+                                stats.cruisingKm += segDistKm;
+                            } else {
+                                stats.fastTimeMs += dtMs;
+                                stats.fastKm += segDistKm;
+                            }
+                            if (inStop && currentStopMs >= MIN_STOP_DURATION_MS) {
+                                stats.stopCount++;
+                                if (currentStopMs > stats.longestStopMs) stats.longestStopMs = currentStopMs;
+                            }
+                            inStop = false;
+                            currentStopMs = 0L;
+                        } else {
+                            stats.stoppedTimeMs += dtMs;
+                            inStop = true;
+                            currentStopMs += dtMs;
+                        }
+
+                        // Harsh Braking, Rapid Acceleration & Sharp Cornering (1-4s dt, accurate fixes, smoothed speed + cooldown)
+                        if (warmupSkip == 0 && dtMs >= 1000L && dtMs <= 4000L && (!p.hasAcc || p.acc <= MAX_ACCURACY_FOR_EVENTS_M)) {
+                            double dtSec = dtMs / 1000.0;
+                            double accelMs2 = ((speedKmh - smoothSpeeds[i - 1]) / 3.6) / dtSec;
+                            if (accelMs2 <= -3.0 && (lastBrakeTs < 0 || (p.ts - lastBrakeTs) >= EVENT_COOLDOWN_MS)) {
+                                stats.harshBrakeCount++;
+                                lastBrakeTs = p.ts;
+                            }
+                            if (accelMs2 >= 2.5 && (lastAccelTs < 0 || (p.ts - lastAccelTs) >= EVENT_COOLDOWN_MS)) {
+                                stats.rapidAccelCount++;
+                                lastAccelTs = p.ts;
+                            }
+
+                            if (speedKmh >= 25.0 && p.hasBearing && prev.hasBearing && dtMs <= 3000L) {
+                                double dBrg = Math.abs(((p.bearing - prev.bearing + 540.0) % 360.0) - 180.0);
+                                if (dBrg >= 45.0 && (lastTurnTs < 0 || (p.ts - lastTurnTs) >= TURN_COOLDOWN_MS)) {
+                                    stats.sharpTurnCount++;
+                                    lastTurnTs = p.ts;
+                                }
                             }
                         }
-                    } else {
-                        prevWasBrake = false;
-                        prevWasAccel = false;
                     }
                 }
                 if (warmupSkip > 0) warmupSkip--;

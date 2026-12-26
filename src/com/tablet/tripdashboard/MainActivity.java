@@ -4,12 +4,14 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -159,6 +161,19 @@ public class MainActivity extends Activity {
         isDarkMode = prefs.getBoolean(KEY_DARK_MODE, true);
         buildUi();
         loadPersistedCache();
+        ensureLoggerRunningIfPluggedIn();
+    }
+
+    private void ensureLoggerRunningIfPluggedIn() {
+        if (TripLoggerService.isLogging()) return;
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return;
+        Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int plugged = bat != null ? bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) : 0;
+        if (plugged != 0) {
+            Intent svc = new Intent(this, TripLoggerService.class);
+            svc.setAction(TripLoggerService.ACTION_START);
+            startForegroundService(svc);
+        }
     }
 
     @Override
